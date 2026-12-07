@@ -1,0 +1,4 @@
+# Design inputs hold private names and screenshots: never publish
+design/
+node_modules/
+.DS_Store

@@ -1,0 +1,12 @@
+{
+  "name": "hermes-session-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hermes Desktop plugin: one flat Inbox of sessions from every profile.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --import ./test/register-stubs.mjs --test test/",
+    "check": "node --check plugin.js"
+  }
+}
