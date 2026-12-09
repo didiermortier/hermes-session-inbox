@@ -56,7 +56,14 @@ const PANE_ID = `${ID}:${PANE_LOCAL_ID}`
 const QUERY_KEY = [ID, 'sessions']
 
 const LIST_LIMIT = 300 // per profile
-const FOLDER_CHIPS = 8
+const FOLDER_CHIPS = 8 // folder badges before the row is measured
+// Agent pictures and folder badges share one grid: one column per agent (plus
+// "All"), spread edge to edge, so each folder sits under an agent and neither
+// row leaves a gap on the right. Cells shrink to fit a narrow sidebar.
+const FILTER_MIN = 26 // smallest cell before the agents wrap to a second line
+const FILTER_MAX = 38 // biggest cell; wider panels spread the cells apart
+const FILTER_GAP = 2 // least space between cells
+const FILTER_MIN_COLS = 6 // with few agents, still room for a useful folder line
 const SCHEDULED_CAP = 300 // remembered Later dates
 const TOAST_MS = 7_000
 const SHELF_BATCH = 25
@@ -74,6 +81,7 @@ const RUNNING_STALE_MS = 180_000
 const TICK_MS = 15_000
 const ROUTE_PATH = '/session-inbox'
 const REFETCH_MS = 15_000
+const REFRESH_MIN_SPIN_MS = 600 // the Refresh icon spins at least this long
 const EVENT_DEBOUNCE_MS = 3_000
 
 // Sessions the desktop's own gateway hosts. A session from one of these
@@ -622,7 +630,35 @@ export function pruneReadState(read, liveKeys, cap = 3000) {
   return { since: read.since, ids }
 }
 
+/**
+ * The filter grid for a row this wide holding `items` agent cells ("All" +
+ * agents): one column each (at least FILTER_MIN_COLS), cells as big as fit up
+ * to FILTER_MAX. Only when even FILTER_MIN cells do not fit do columns drop.
+ */
+export function filterLayout(width, items, { min = FILTER_MIN, max = FILTER_MAX, gap = FILTER_GAP, minCols = FILTER_MIN_COLS } = {}) {
+  const want = Math.max(items, minCols)
+  if (!(width > 0)) return { cols: want, size: 32 }
+  const fit = Math.max(1, Math.floor((width + gap) / (min + gap)))
+  const cols = Math.min(want, fit)
+  const size = Math.max(min, Math.min(max, Math.floor((width - (cols - 1) * gap) / cols)))
+  return { cols, size }
+}
+
+/**
+ * The folder badges for one line: as many as fit, and the last cell becomes
+ * "+N" when some are left. Open (expanded) shows them all with "Fewer".
+ */
+export function folderSlots(ordered, cols, expanded = false) {
+  const fit = cols > 0 ? cols : FOLDER_CHIPS + 1
+  if (ordered.length <= fit) return { shown: ordered, hidden: 0, toggle: null }
+  if (expanded) return { shown: ordered, hidden: 0, toggle: 'fewer' }
+  const keep = Math.max(0, fit - 1)
+  return { shown: ordered.slice(0, keep), hidden: ordered.length - keep, toggle: 'more' }
+}
+
 export const _internals = {
+  filterLayout,
+  folderSlots,
   agentName,
   buildRows,
   deriveStatus,
@@ -1226,12 +1262,16 @@ function FolderMark({ name, path, size = 18 }) {
   })
 }
 
-function IconButton({ icon, label, onClick, active, size = 34 }) {
+function IconButton({ icon, label, onClick, active, busy = false, size = 34 }) {
+  const [hover, setHover] = useState(false)
   return jsx('button', {
     type: 'button',
     'aria-label': label,
+    'aria-busy': busy || undefined,
     title: label,
     onClick,
+    onMouseEnter: () => setHover(true),
+    onMouseLeave: () => setHover(false),
     style: {
       width: size,
       height: size,
@@ -1241,10 +1281,10 @@ function IconButton({ icon, label, onClick, active, size = 34 }) {
       placeItems: 'center',
       border: 'none',
       cursor: 'pointer',
-      color: active ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
-      background: active ? 'var(--ui-control-active-background)' : 'transparent'
+      color: active || hover || busy ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
+      background: active || busy ? 'var(--ui-control-active-background)' : hover ? 'var(--ui-control-hover-background)' : 'transparent'
     },
-    children: jsx(Codicon, { name: icon, size: 16 })
+    children: jsx(Codicon, { name: icon, size: 16, spinning: busy })
   })
 }
 
@@ -1273,11 +1313,16 @@ function RowButton({ icon, label, onClick }) {
 const PILL = {
   sm: { minHeight: 28, padding: '0 11px', fontSize: 12, radius: 14, icon: 13 },
   md: { minHeight: 32, padding: '0 12px', fontSize: 12.5, radius: 16, icon: 14 },
-  lg: { minHeight: 38, padding: '0 14px', fontSize: 13, radius: 19, icon: 15 }
+  lg: { minHeight: 38, padding: '0 14px', fontSize: 13, radius: 19, icon: 15 },
+  // a clicked row's buttons: icon over label, they share the row's width
+  tile: { minHeight: 46, padding: '5px 4px', fontSize: 12, radius: 12, icon: 15 }
 }
 
-/** A labelled action button. `size` lg is the finger-sized one on a clicked row. */
-function Pill({ icon, label, onClick, active, size = 'sm' }) {
+/**
+ * A labelled action button. `size` lg is finger-sized; tile stacks the icon
+ * over the label and fills its grid cell. `span` centres it on a line of its own.
+ */
+function Pill({ icon, label, onClick, active, size = 'sm', span = false }) {
   const [hover, setHover] = useState(false)
   const z = PILL[size] || PILL.sm
   return jsxs('button', {
@@ -1294,7 +1339,9 @@ function Pill({ icon, label, onClick, active, size = 'sm' }) {
     style: {
       display: 'inline-flex',
       alignItems: 'center',
-      gap: 6,
+      gap: size === 'tile' ? 3 : 6,
+      ...(size === 'tile' ? { flexDirection: 'column', justifyContent: 'center', minWidth: 0, whiteSpace: 'nowrap' } : {}),
+      ...(span ? { justifyContent: 'center' } : {}),
       minHeight: z.minHeight,
       padding: z.padding,
       borderRadius: z.radius,
@@ -1429,17 +1476,28 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
       selected
         ? jsxs('div', {
             'data-session-inbox-actions': true,
-            style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 9 },
+            // The buttons share the row's width: one line, no gap at the end,
+            // even in the narrowest sidebar. "Back to me now" gets its own line.
+            style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 9 },
             children: settledRow
-              ? [jsx(Pill, { size: 'lg', icon: 'discard', label: 'Unarchive', onClick: () => onUnsettle(row) }, 'unarchive')]
+              ? [jsx(Pill, { size: 'lg', span: true, icon: 'discard', label: 'Unarchive', onClick: () => onUnsettle(row) }, 'unarchive')]
               : [
-                  canSettleRow ? jsx(Pill, { size: 'lg', icon: 'archive', label: 'Archive', active: true, onClick: () => onSettle([row]) }, 'archive') : null,
-                  parked ? jsx(Pill, { size: 'lg', icon: 'bell', label: 'Back to me now', active: true, onClick: () => onWake(row) }, 'wake') : null,
-                  canLater ? jsx(Pill, { size: 'lg', icon: 'clock', label: parked ? 'Move' : 'Later', onClick: () => onLater(row) }, 'later') : null,
-                  jsx(
-                    Pill,
-                    { size: 'lg', icon: row.pinned ? 'pinned' : 'pin', label: row.pinned ? 'Unpin' : 'Pin', active: row.pinned, onClick: () => onPin(row) },
-                    'pin'
+                  parked ? jsx(Pill, { size: 'lg', span: true, icon: 'bell', label: 'Back to me now', active: true, onClick: () => onWake(row) }, 'wake') : null,
+                  jsxs(
+                    'div',
+                    {
+                      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(56px, 1fr))', gap: 6 },
+                      children: [
+                        canSettleRow ? jsx(Pill, { size: 'tile', icon: 'archive', label: 'Archive', active: true, onClick: () => onSettle([row]) }, 'archive') : null,
+                        canLater ? jsx(Pill, { size: 'tile', icon: 'clock', label: parked ? 'Move' : 'Later', onClick: () => onLater(row) }, 'later') : null,
+                        jsx(
+                          Pill,
+                          { size: 'tile', icon: row.pinned ? 'pinned' : 'pin', label: row.pinned ? 'Unpin' : 'Pin', active: row.pinned, onClick: () => onPin(row) },
+                          'pin'
+                        )
+                      ]
+                    },
+                    'tiles'
                   )
                 ]
           })
@@ -1511,7 +1569,7 @@ function DockHeader({ label, count, open, onToggle, hint, action, first }) {
 }
 
 /** An agent filter: its round picture, with a small number for what waits on you. */
-function AgentFilter({ agent, profile, on, count, onClick }) {
+function AgentFilter({ agent, profile, on, count, onClick, size = FILTER_MAX }) {
   return jsxs('button', {
     type: 'button',
     title: agent,
@@ -1520,8 +1578,8 @@ function AgentFilter({ agent, profile, on, count, onClick }) {
     onClick,
     style: {
       position: 'relative',
-      width: 38,
-      height: 38,
+      width: size,
+      height: size,
       flex: 'none',
       padding: 0,
       borderRadius: '50%',
@@ -1533,7 +1591,7 @@ function AgentFilter({ agent, profile, on, count, onClick }) {
       opacity: on ? 1 : 0.88
     },
     children: [
-      jsx(AgentPic, { profile, agent, size: 30 }),
+      jsx(AgentPic, { profile, agent, size: size - 6 }),
       count > 0
         ? jsx('span', {
             'aria-label': `${count} waiting`,
@@ -1541,9 +1599,9 @@ function AgentFilter({ agent, profile, on, count, onClick }) {
               position: 'absolute',
               top: -3,
               right: -3,
-              minWidth: 16,
-              height: 16,
-              padding: '0 4px',
+              minWidth: 15,
+              height: 15,
+              padding: '0 3px',
               boxSizing: 'border-box',
               borderRadius: 8,
               fontSize: 10,
@@ -1561,7 +1619,7 @@ function AgentFilter({ agent, profile, on, count, onClick }) {
 }
 
 /** A folder filter: a coloured two-letter square. */
-function FolderFilter({ folder, on, onClick }) {
+function FolderFilter({ folder, on, onClick, size = FILTER_MAX }) {
   return jsx('button', {
     type: 'button',
     title: folderDisplay(folder.path),
@@ -1569,34 +1627,50 @@ function FolderFilter({ folder, on, onClick }) {
     'aria-pressed': on,
     onClick,
     style: {
-      width: 34,
-      height: 34,
+      width: size,
+      height: size,
       flex: 'none',
       padding: 0,
-      borderRadius: 9,
+      borderRadius: size > 30 ? 10 : 8,
       cursor: 'pointer',
       background: 'transparent',
       display: 'grid',
       placeItems: 'center',
       border: `2px solid ${on ? 'var(--ui-text-primary)' : 'transparent'}`
     },
-    children: jsx(FolderMark, { name: folder.name, path: folder.path, size: 28 })
+    children: jsx(FolderMark, { name: folder.name, path: folder.path, size: size - 6 })
   })
 }
 
-/** A plain text button in the filter rows ("All", "+3", "Clear"). */
-function TextButton({ label, onClick, on, title }) {
+/** The shared grid of the agent and folder rows (see filterLayout): first cell flush left, last flush right. */
+const filterGrid = ({ cols, size }) => ({
+  display: 'grid',
+  gridTemplateColumns: `repeat(${cols}, ${size}px)`,
+  justifyContent: 'space-between',
+  justifyItems: 'center',
+  alignItems: 'center',
+  columnGap: FILTER_GAP,
+  rowGap: 6
+})
+
+/**
+ * A plain text button in the filter rows ("All", "+3", "Fewer", "Clear").
+ * `cells` fits it to the filter grid: 1 = one round cell of `size`, 2 = two cells wide.
+ */
+function TextButton({ label, onClick, on, title, cells, size = FILTER_MAX }) {
   return jsx('button', {
     type: 'button',
     title,
     onClick,
     'aria-pressed': on === undefined ? undefined : on,
     style: {
-      minHeight: 34,
-      padding: '0 12px',
+      minHeight: cells ? size : 34,
+      ...(cells === 1 ? { width: size, padding: 0 } : { padding: cells ? '0 6px' : '0 12px' }),
+      ...(cells === 2 ? { gridColumn: 'span 2', justifySelf: 'stretch' } : {}),
       flex: 'none',
-      borderRadius: 17,
-      fontSize: 12.5,
+      borderRadius: cells ? size / 2 : 17,
+      fontSize: cells && size < 32 ? 11.5 : 12.5,
+      whiteSpace: 'nowrap',
       cursor: 'pointer',
       color: on ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
       background: on ? 'var(--ui-control-active-background)' : 'var(--ui-control-hover-background)',
@@ -1966,6 +2040,17 @@ function InboxPane({ page = false }) {
   const [pinOverrides, setPinOverrides] = useState({})
   const [newOpen, setNewOpen] = useState(false)
   const [allFolders, setAllFolders] = useState(false)
+  const [refreshing, setRefreshing] = useState(false) // the Refresh button's spin
+  const [filterEl, setFilterEl] = useState(null) // the agent row, measured for the folder line
+  const [filterWidth, setFilterWidth] = useState(0)
+  useEffect(() => {
+    if (!filterEl || typeof ResizeObserver === 'undefined') return undefined
+    const measure = () => setFilterWidth(Math.floor(filterEl.getBoundingClientRect().width) - 24) // minus 12px padding each side
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(filterEl)
+    return () => ro.disconnect()
+  }, [filterEl])
   const [browseStartPath, setBrowseStartPath] = useState('/')
   const [selectedKey, setSelectedKey] = useState(null) // the clicked row: its big buttons show
   const [laterRow, setLaterRow] = useState(null) // the row whose Later sheet is open
@@ -2200,7 +2285,18 @@ function InboxPane({ page = false }) {
     setPinOverrides(p => ({ ...p, [row.key]: next }))
   }
 
-  const markAll = () => saveRead(markRowsRead($read.get(), rows.filter(r => r.status === 'unread'), Date.now(), { all: true }))
+  // Refresh by hand: the icon spins until the list is back (at least a moment,
+  // so a fast reload still shows that something happened).
+  const refreshNow = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    const started = Date.now()
+    try {
+      await q.refetch()
+    } finally {
+      setTimeout(() => setRefreshing(false), Math.max(0, REFRESH_MIN_SPIN_MS - (Date.now() - started)))
+    }
+  }
 
   const toggleAgent = agent => {
     const cur = new Set($prefs.get().agents)
@@ -2223,18 +2319,21 @@ function InboxPane({ page = false }) {
         children: jsx(SearchField, { placeholder: 'Search sessions', value: query, onChange: setQuery, variant: 'box', 'aria-label': 'Search sessions' })
       }),
       jsx(IconButton, { icon: 'add', label: 'New session', onClick: () => setNewOpen(o => !o), active: newOpen }),
-      jsx(IconButton, { icon: 'check-all', label: 'Mark all read', onClick: markAll }),
-      jsx(IconButton, { icon: 'refresh', label: 'Refresh', onClick: () => q.refetch() })
+      jsx(IconButton, { icon: 'refresh', label: refreshing ? 'Refreshing' : 'Refresh', busy: refreshing, onClick: refreshNow })
     ]
   })
 
+  // One grid for both rows: a column per agent (plus "All"), sized to the panel.
+  const grid = filterLayout(filterWidth, agentsPresent.length + 1)
+  const cell = grid.size
   const agentRow = jsxs('div', {
     'data-session-inbox-chips': 'agents',
-    style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '2px 12px 6px' },
+    ref: setFilterEl,
+    style: { ...filterGrid(grid), padding: '2px 12px 6px' },
     children: [
-      jsx(TextButton, { label: 'All', title: 'All agents', on: prefs.agents.length === 0, onClick: () => savePrefs({ agents: [] }) }, '__all'),
+      jsx(TextButton, { label: 'All', title: 'All agents', cells: 1, size: cell, on: prefs.agents.length === 0, onClick: () => savePrefs({ agents: [] }) }, '__all'),
       ...agentsPresent.map(a =>
-        jsx(AgentFilter, { agent: a.agent, profile: a.profile, on: prefs.agents.includes(a.agent), count: waitingFor(a.agent), onClick: () => toggleAgent(a.agent) }, a.agent)
+        jsx(AgentFilter, { agent: a.agent, profile: a.profile, size: cell, on: prefs.agents.includes(a.agent), count: waitingFor(a.agent), onClick: () => toggleAgent(a.agent) }, a.agent)
       )
     ]
   })
@@ -2245,16 +2344,19 @@ function InboxPane({ page = false }) {
     ...chipFolders.filter(f => prefs.folders.includes(f.path)),
     ...chipFolders.filter(f => !prefs.folders.includes(f.path))
   ]
-  const shownFolders = allFolders ? ordered : ordered.slice(0, FOLDER_CHIPS)
+  // One line under the agents, the last cell is "+N".
+  const slots = folderSlots(ordered, grid.cols, allFolders)
   const foldersRow = chipFolders.length
     ? jsxs('div', {
         'data-session-inbox-chips': 'folders',
-        style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '0 12px 6px' },
+        style: { ...filterGrid(grid), padding: '0 12px 6px' },
         children: [
-          ...shownFolders.map(f => jsx(FolderFilter, { folder: f, on: prefs.folders.includes(f.path), onClick: () => toggleFolder(f.path) }, f.path)),
-          ordered.length > FOLDER_CHIPS
-            ? jsx(TextButton, { label: allFolders ? 'Fewer' : `+${ordered.length - FOLDER_CHIPS}`, onClick: () => setAllFolders(v => !v) }, '__more')
-            : null
+          ...slots.shown.map(f => jsx(FolderFilter, { folder: f, size: cell, on: prefs.folders.includes(f.path), onClick: () => toggleFolder(f.path) }, f.path)),
+          slots.toggle === 'more'
+            ? jsx(TextButton, { label: `+${slots.hidden}`, title: `${slots.hidden} more folders`, cells: 1, size: cell, onClick: () => setAllFolders(true) }, '__more')
+            : slots.toggle === 'fewer'
+              ? jsx(TextButton, { label: 'Fewer', cells: 2, size: cell, onClick: () => setAllFolders(false) }, '__more')
+              : null
         ]
       })
     : null

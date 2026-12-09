@@ -15,7 +15,7 @@ Hermes Desktop groups chats by agent. If you run several profiles (say one for w
 - **Ready for you** sits on top and is always open: pinned sessions, sessions whose reminder date has come, sessions with a question or an approval waiting, and finished ones.
 - **Working, Scheduled, Earlier and Archived** are pinned to the foot of the panel. One folds open at a time, so the gap between the two parts stays big.
 - Each row shows a status icon, the title, the age, the project folder and the agent's picture.
-- **Archive, Later and Pin** are labelled buttons (38 px, no hover needed, so they work on a touch screen).
+- **Archive, Later and Pin** are labelled buttons that share the row's width (46 px tall, no hover needed, so they work on a touch screen).
 - **Later** parks a session until a date you choose. It comes back to the top when the date arrives.
 - **New session** starts a chat in any folder with the agent you pick.
 - **Folder pictures:** drop a `folder-icon.png` in a project folder and the row shows it instead of two coloured letters.
@@ -70,7 +70,7 @@ Empty groups are hidden. Each row has two lines:
 1. A small status icon, then the whole width for the title, then the age. The icon is a question mark (needs you), a spinner (working), a clock (scheduled), a bell (due), a check (done) or a pin.
 2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name.
 
-The header has new session, mark-all-read, refresh and search. Under it: agent pictures (a small number shows how many wait for you) and folder badges as filters. Click a row to open that session.
+The header has search, new session and refresh (the refresh icon spins until the list is back). Under it: agent pictures (a small number shows how many wait for you) and folder badges as filters. Click a row to open that session.
 
 ## Later (come back to this)
 
@@ -86,7 +86,7 @@ The header has new session, mark-all-read, refresh and search. Under it: agent p
 
 Every row shows a small folder tag next to the agent. The folder is the session's git repo root (so a worktree session counts under its project), else its working directory. Folders are shared by all agents, like projects in T3 Code.
 
-- **Folder chips** under the agent chips filter the list by folder. They sit under the agent chips and wrap onto new lines when the pane is narrow (nothing is cut off). The eight most recent show, plus any you picked; the rest are behind "+N more". They combine with the agent chips and search. The search also matches folder paths.
+- **Folder chips** under the agent chips filter the list by folder. Agents and folders share one grid: a column per agent (plus All), edge to edge, sized to the panel (it fits a 262 px sidebar), so each folder sits under an agent. The folders take one line: picked ones first, then the newest, and the last cell is "+N" for the rest (click it for all, "Fewer" to fold back). They combine with the agent chips and search. The search also matches folder paths.
 - **Plus button** in the header starts a new session: **1. choose a folder, 2. choose the agent.**
   - The folder list is every folder any agent has worked in, newest first, plus the ones you added.
   - **Add a folder...** opens the system folder picker in the desktop app (the plugin keeps only the path, not access to the folder). The web app has no system picker, so there it opens a small folder browser in the panel: it lists sub-folders through the Hermes backend (`/api/fs/list`, on the machine that runs the agent), starts next to your newest folder, and has **Up** and **Use this folder**. Hidden folders are left out. Added folders with no sessions can be removed again with the bin icon.
@@ -99,7 +99,7 @@ Every row shows a small folder tag next to the agent. The folder is the session'
 
 Archive is Hermes' own archive. An archived session leaves your Chats list and sits under **Archived** here. Nothing is deleted: messages are kept and **Unarchive** brings it back.
 
-- Click a row to open it. The clicked row also shows labelled, finger-sized buttons (38 px) under it: **Archive**, **Later**, **Pin** / **Unpin** (**Unarchive** on archived rows). Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
+- Click a row to open it. The clicked row also shows labelled, finger-sized buttons under it, on one line across the row: **Archive**, **Later**, **Pin** / **Unpin**. A scheduled row adds **Back to me now** on its own line above them; archived rows show **Unarchive**. Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
 - A single click on Archive works on any session that is not running or waiting for you, even a pinned one or the one that is open. **Archive all** is stricter: it also skips pinned and the open session.
 - **Archive N done** in the Ready for you header and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
 - Archived rows have an **Unarchive** button. Click an archived row to open it.
@@ -128,7 +128,7 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 
 - **Needs you / Working** come from each profile's live session list (`session.active_list`), which covers sessions this desktop's gateway hosts (chats you run in the app).
 - Sessions run by **other processes** (T3 Code / ACP, CLI, messaging gateways) are not in that live list. For those, "Working" uses the agent's own heartbeat: while a turn runs, the session keeps an activity text and re-stamps it at least once a minute; when the turn ends the text is cleared. So "Working" = not ended, activity text present, stamp younger than 3 minutes. (The backend's `is_active` flag is not used: it only means "active in the last 5 minutes", so a turn that finished a minute ago still looked like it was running.) A turn that is silent for over 3 minutes, or a process that died mid-turn, reads as idle. A pending question in such a session cannot be seen, so it never shows as "Needs you".
-- **Done (unread):** when Hermes tracks read-state for a session, its own unread flag is used. For sessions Hermes never tracked, the plugin keeps its own read marks in plugin storage: activity after you installed the plugin, opened the row, left the session, or pressed mark-all-read counts as new.
+- **Done (unread):** when Hermes tracks read-state for a session, its own unread flag is used. For sessions Hermes never tracked, the plugin keeps its own read marks in plugin storage: activity after you installed the plugin, opened the row, or left the session counts as new.
 - **Archived list:** Hermes does not let plugins list archived sessions, so the plugin remembers what you archived here (title, agent, id; the last 500) in its own storage. Sessions you archive in Hermes directly do not appear under Archived.
 - **Done** starts from when you first ran this version: sessions that finished before that are under Earlier.
 - **Pin/unpin** goes through Hermes' own pins; for a profile whose sessions the app has not loaded yet the pin may land a moment later.

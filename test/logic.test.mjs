@@ -821,3 +821,38 @@ test('folder browser helpers: listFolders, parentFolder, browseStart', async () 
   assert.equal(await L.browseStart(route, []), '/')
   delete globalThis.window
 })
+
+test('filterLayout: one column per agent cell, sized to fit, never wider than 38', () => {
+  // the smallest sidebar Didier uses: 262px wide, 238px inside the 12px padding
+  assert.deepEqual(L.filterLayout(238, 7), { cols: 7, size: 32 })
+  // wider: same 7 columns, cells stop at 38 and spread apart
+  assert.deepEqual(L.filterLayout(436, 7), { cols: 7, size: 38 })
+  // very narrow: cells stop at 26, then the columns drop and agents wrap
+  assert.deepEqual(L.filterLayout(176, 7), { cols: 6, size: 27 })
+  assert.equal(L.filterLayout(100, 7).size >= 26, true)
+  // few agents still leave room for a folder line
+  assert.equal(L.filterLayout(238, 3).cols, 6)
+  // not measured yet
+  assert.deepEqual(L.filterLayout(0, 7), { cols: 7, size: 32 })
+  // 7 cells always fit the row they are given
+  for (let w = 196; w <= 700; w += 1) {
+    const { cols, size } = L.filterLayout(w, 7)
+    assert.ok(cols * size + (cols - 1) * 2 <= w, `width ${w}`)
+  }
+})
+
+test('folderSlots keeps the folders on one line with "+N" in the last cell', () => {
+  const f = n => Array.from({ length: n }, (_, i) => ({ path: `/p/${i}` }))
+  // all fit: no toggle
+  assert.deepEqual(L.folderSlots(f(7), 7), { shown: f(7), hidden: 0, toggle: null })
+  // one too many: 6 badges + "+2" fill the 7 cells exactly
+  const s = L.folderSlots(f(8), 7)
+  assert.equal(s.shown.length, 6)
+  assert.equal(s.hidden, 2)
+  assert.equal(s.toggle, 'more')
+  assert.equal(s.shown.length + 1, 7)
+  // opened: everything, with "Fewer"
+  assert.deepEqual(L.folderSlots(f(15), 7, true), { shown: f(15), hidden: 0, toggle: 'fewer' })
+  // not measured yet: falls back to 8 badges + "+N"
+  assert.equal(L.folderSlots(f(15), 0).shown.length, 8)
+})
