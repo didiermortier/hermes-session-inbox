@@ -376,14 +376,17 @@ export function isDoneRow(r, doneSince = Infinity) {
   return r.status === 'unread' || (r.status === 'idle' && r.lastActive > doneSince)
 }
 
-/** Which small icon a row wears in front of its title; null = none. */
+/**
+ * Which small icon a row wears in front of its title; null = none.
+ * Done is 'done' (filled check) while new, 'opened' (hollow check) once read.
+ */
 export function rowIconKind(r, doneSince = Infinity) {
   if (!r || r.settled) return null
   if (r.status === 'needs') return 'needs'
   if (r.status === 'working') return 'working'
   if (r.status === 'scheduled') return 'scheduled'
   if (r.due) return 'due'
-  if (isDoneRow(r, doneSince)) return 'done'
+  if (isDoneRow(r, doneSince)) return r.status === 'unread' ? 'done' : 'opened'
   if (r.pinned) return 'pinned'
   return null
 }
@@ -1163,7 +1166,8 @@ const STATUS_ICON = {
   working: { icon: 'sync', label: 'Working', spin: true },
   scheduled: { icon: 'clock', label: 'Scheduled' },
   due: { icon: 'bell', label: 'Due' },
-  done: { icon: 'check', label: 'Done' },
+  done: { icon: 'check', label: 'Done, new' },
+  opened: { icon: 'check', label: 'Done, opened' },
   pinned: { icon: 'pinned', label: 'Pinned' }
 }
 
@@ -1179,6 +1183,16 @@ function StatusIcon({ kind }) {
       title: d.label,
       style: { ...box, color: TONE.needs },
       children: jsx(Codicon, { name: d.icon, size: 14 })
+    })
+  }
+  if (kind === 'opened') {
+    // Same check, hollow: green ring and green tick on no fill.
+    return jsx('span', {
+      role: 'img',
+      'aria-label': d.label,
+      title: d.label,
+      style: { ...box, boxSizing: 'border-box', borderRadius: 9, color: TONE.done, border: `1.5px solid ${TONE.done}` },
+      children: jsx(Codicon, { name: d.icon, size: 11 })
     })
   }
   return jsx('span', {
