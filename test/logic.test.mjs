@@ -395,10 +395,25 @@ test('folder helpers: normPath, folderOf, folderName, folderDisplay', () => {
   assert.equal(L.folderOf({ cwd: '/p/x/' }), '/p/x')
   assert.equal(L.folderOf({ cwd: 'nope' }), '')
   assert.equal(L.folderOf({}), '')
+  // Kanban task scratch folders are not projects
+  assert.equal(L.folderOf({ cwd: '/Users/me/.hermes/kanban/workspaces/t_e4a57149' }), '')
+  assert.equal(L.folderOf({ cwd: '/Users/me/.hermes/kanban/workspaces/t_e4a57149/sub' }), '')
+  assert.equal(L.isInternalFolder('/Users/me/.hermes/kanban/workspaces/t_1'), true)
+  assert.equal(L.isInternalFolder('/Users/me/Hermes/Projects/kanban-board'), false)
+
   assert.equal(L.folderName('/Users/d/Hermes/Projects/placita'), 'placita')
   assert.equal(L.folderName('/'), '/')
   assert.equal(L.folderDisplay('/Users/didier/Hermes/x'), '~/Hermes/x')
   assert.equal(L.folderDisplay('/opt/x'), '/opt/x')
+})
+
+test('settledRows drops old records from Kanban task folders', () => {
+  const now = NOW
+  const map = {
+    a: { key: 'a', id: 'a', profile: 'dev', agent: 'dev', folder: '/p/x', title: 'keep', lastActive: 1, settledAt: now },
+    b: { key: 'b', id: 'b', profile: 'ops', agent: 'ops', folder: '/Users/me/.hermes/kanban/workspaces/t_1', title: 'drop', lastActive: 1, settledAt: now }
+  }
+  assert.deepEqual(L.settledRows(map).map(r => r.id), ['a'])
 })
 
 test('buildRows carries the folder; filterRows filters by it; search matches the path', () => {

@@ -104,6 +104,8 @@ These sessions never show in the Inbox, by `source`:
 - `cron`: scheduled and routine runs; the core Inbox announces their results
 - `oneshot`: `hermes -z` runs such as "say ok" pings and briefs between agents
 
+Kanban task scratch folders (`~/.hermes/kanban/workspaces/t_xxxx`) never become folder chips or tags, and old archived records from those folders are not shown.
+
 ## Credits
 
 Inspired by [V1rgul/hermes-plugin-t3sidebar](https://github.com/V1rgul/hermes-plugin-t3sidebar) (MIT), which brings a T3 Code style sidebar to Hermes for one profile at a time with a Python backend. No code was copied; this is a separate, smaller take across all profiles. Layout ideas from T3 Code's sidebar.

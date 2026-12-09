@@ -105,7 +105,16 @@ export function normPath(p) {
 
 /** The folder a stored session belongs to: its git repo root, else its cwd. */
 export function folderOf(s) {
-  return normPath(s?.git_repo_root) || normPath(s?.cwd)
+  const f = normPath(s?.git_repo_root) || normPath(s?.cwd)
+  return isInternalFolder(f) ? '' : f
+}
+
+/**
+ * Kanban gives every task its own scratch folder (~/.hermes/kanban/workspaces/t_xxxx).
+ * Those are not projects: they never become folder chips or folder tags.
+ */
+export function isInternalFolder(path) {
+  return /[\\/]kanban[\\/]workspaces([\\/]|$)/.test(String(path || ''))
 }
 
 /** Last path segment: the short name shown on tags and chips. */
@@ -421,6 +430,8 @@ export function pruneSettled(map, listedKeys, dataAtMs, graceMs = SETTLE_GRACE_M
 /** Settled records as list rows, most recently settled first. */
 export function settledRows(map) {
   return Object.values(map)
+    // Records saved before Kanban runs were hidden: never show them again.
+    .filter(r => !isInternalFolder(r.folder))
     .sort((a, b) => b.settledAt - a.settledAt)
     .map(r => ({
       key: r.key,
@@ -488,6 +499,7 @@ export const _internals = {
   startSession,
   normPath,
   folderOf,
+  isInternalFolder,
   folderName,
   folderDisplay,
   collectFolders,
