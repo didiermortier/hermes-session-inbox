@@ -1,6 +1,7 @@
 name: session-inbox
 label: Session Inbox
-version: 1.0.0
+version: 1.0.1
+requires_hermes: ">=0.23.6"
 author: Didier Mortier
 homepage: https://github.com/didiermortier/hermes-session-inbox
 description: >

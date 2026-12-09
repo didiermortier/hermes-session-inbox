@@ -1,6 +1,6 @@
 {
   "name": "hermes-session-inbox",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Hermes Desktop plugin: one flat Inbox of sessions from every profile.",
   "type": "module",

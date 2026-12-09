@@ -1,12 +1,12 @@
-<p align="center"><img src="assets/logo.svg" alt="Session Inbox logo: three sessions in a list with an orange, a green and a blue status dot" width="128"></p>
+# Session Inbox
 
-<h1 align="center">Session Inbox</h1>
+![Session Inbox logo](assets/logo.png)
 
-<p align="center">One flat list of your sessions from <b>every</b> Hermes profile.<br>A plugin for <a href="https://hermes-agent.nousresearch.com">Hermes Desktop</a>.</p>
+One flat list of your sessions from **every** Hermes profile. A plugin for [Hermes Desktop](https://hermes-agent.nousresearch.com).
 
-<p align="center"><a href="#install"><b>Install</b></a> &nbsp;-&nbsp; <a href="#what-it-is">What it is</a> &nbsp;-&nbsp; <a href="#folder-pictures">Folder pictures</a> &nbsp;-&nbsp; MIT licence</p>
+![The Session Inbox panel: Ready for you on top, Working, Scheduled, Earlier and Archived pinned to the bottom](assets/screenshot.png)
 
-<p align="center"><img src="assets/screenshot.png" alt="The Session Inbox panel: Ready for you on top, Working, Scheduled, Earlier and Archived pinned to the bottom" width="400"><br><sub>Layout preview, drawn with sample data.</sub></p>
+*Layout preview, drawn with sample data.*
 
 ## What it is
 
@@ -136,6 +136,17 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 - Agent colours come from the SDK's `profileColor` (the default profile uses the theme accent); a colour you picked by hand in Hermes is not read.
 - A profile that does not answer shows a quiet "name: unavailable" line; the rest still loads. The list refreshes on gateway events (debounced to 3 s) and every 15 s.
 
+## What it reads and writes
+
+Everything the plugin does, so you can judge it before you install:
+
+- **Reads** your session list (titles, previews, times, status) for every profile, through the Desktop plugin SDK. It reads nothing else about a session.
+- **Writes to Hermes:** pin and unpin, archive and unarchive (a `PATCH` on the stored session, through the Desktop REST door), and start a new session.
+- **Reads files:** only the `folder-icon.*` picture in a project folder or its two parents, and the folder names it lists to offer a folder for a new session (`/api/fs/list`, `/api/fs/read-data-url`). Nothing is written to your folders.
+- **Stores locally** (plugin storage): which sessions you marked read, pinned, archived or parked with Later, and cached folder pictures.
+- **No network** to any third party, no telemetry, no credentials, no shell commands, no background process, and no self-updater. Updates come only through `hermes plugins update`.
+- **Raw bridge:** archiving and folder pictures use `window.hermesDesktop.api` because the SDK has no call for them yet. `hermes plugins validate` lists this as a warning for reviewers.
+
 ## Development
 
 `desktop/plugin.js` is the whole plugin: one plain ES module, no build step, loaded uncompiled by the desktop app. It only imports `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`. `plugin.yaml` is the manifest.
@@ -148,7 +159,7 @@ hermes plugins validate .     # the same gate the plugin catalog uses
 
 To work on it live, link the checkout into your plugins folder (`ln -s "$PWD" ~/.hermes/plugins/session-inbox`); the app hot-reloads `desktop/plugin.js` on every save.
 
-`validate` passes. It flags two things you should know about: the plugin calls the Desktop REST door (`window.hermesDesktop.api`) for archiving and for reading folder pictures, because the SDK has no call for either yet. That is why it is installed from this repository and is not in the curated catalog.
+`validate` passes. Its only reviewer warning is the raw bridge call described under "What it reads and writes".
 
 ## Not listed
 
