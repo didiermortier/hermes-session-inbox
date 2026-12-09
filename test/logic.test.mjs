@@ -532,6 +532,12 @@ test('isDoneRow and rowIconKind: one icon per state, needs you first', () => {
   assert.equal(L.rowIconKind(r(), 50), 'opened')
   assert.equal(L.rowIconKind(r({ status: 'unread' }), 50), 'done') // new activity after opening: new again
   assert.equal(L.rowIconKind(r({ pinned: true })), 'pinned')
+  // a pinned finished session shows the pin, not the check (new or opened)
+  assert.equal(L.rowIconKind(r({ status: 'unread', pinned: true })), 'pinned')
+  assert.equal(L.rowIconKind(r({ pinned: true }), 50), 'pinned')
+  // what still needs action keeps its own icon over the pin
+  assert.equal(L.rowIconKind(r({ due: true, pinned: true })), 'due')
+  assert.equal(L.rowIconKind(r({ status: 'working', pinned: true })), 'working')
   assert.equal(L.rowIconKind(r()), null)
   assert.equal(L.rowIconKind(r({ settled: true })), null)
 })

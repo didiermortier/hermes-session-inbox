@@ -67,7 +67,7 @@ A project can show its own picture instead of the two coloured letters. Put a fi
 
 Empty groups are hidden. Each row has two lines:
 
-1. A small status icon, then the whole width for the title, then the age. The icon is a question mark (needs you), a spinner (working), a clock (scheduled), a bell (due), a check (done: filled while new, hollow once you opened it) or a pin.
+1. A small status icon, then the whole width for the title, then the age. The icon is a question mark (needs you), a spinner (working), a clock (scheduled), a bell (due), a check (done: filled while new, hollow once you opened it) or an orange pin (pinned; it takes the place of the check).
 2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name.
 
 The header has search, new session and refresh (the refresh icon spins until the list is back). Under it: agent pictures (a small number shows how many wait for you) and folder badges as filters. Click a row to open that session.

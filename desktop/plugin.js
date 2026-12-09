@@ -379,6 +379,7 @@ export function isDoneRow(r, doneSince = Infinity) {
 /**
  * Which small icon a row wears in front of its title; null = none.
  * Done is 'done' (filled check) while new, 'opened' (hollow check) once read.
+ * A pinned row shows the orange pin instead of either check.
  */
 export function rowIconKind(r, doneSince = Infinity) {
   if (!r || r.settled) return null
@@ -386,8 +387,9 @@ export function rowIconKind(r, doneSince = Infinity) {
   if (r.status === 'working') return 'working'
   if (r.status === 'scheduled') return 'scheduled'
   if (r.due) return 'due'
-  if (isDoneRow(r, doneSince)) return r.status === 'unread' ? 'done' : 'opened'
+  // Pinned beats the done check: you pinned it to keep working on it.
   if (r.pinned) return 'pinned'
+  if (isDoneRow(r, doneSince)) return r.status === 'unread' ? 'done' : 'opened'
   return null
 }
 
