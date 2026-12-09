@@ -75,12 +75,12 @@ const EVENT_DEBOUNCE_MS = 3_000
 // Sessions the desktop's own gateway hosts. A session from one of these
 // sources that is NOT in the live list is not running.
 const DESKTOP_SOURCES = new Set(['desktop', 'gui', 'webui', 'tui'])
-// Never listed: subagent children belong to their parent's chat, and Kanban
-// worker runs belong to the Kanban board, not to the Inbox.
-const HIDDEN_SOURCES = new Set(['subagent', 'kanban'])
-// Scheduled-job runs: listed, but never claimed "unread" from local marks.
-// Core's own Inbox (the rail icon) is where job results are announced.
-const JOB_SOURCES = new Set(['cron'])
+// Never listed:
+//   subagent - children belong to their parent's chat
+//   kanban   - worker runs belong to the Kanban board
+//   cron     - scheduled-job runs; core's own Inbox (rail icon) announces them
+//   oneshot  - `hermes -z` runs: pings ("say ok"), briefs between agents
+const HIDDEN_SOURCES = new Set(['subagent', 'kanban', 'cron', 'oneshot'])
 
 const SHELVES = [
   { id: 'needs', label: 'Needs you' },
@@ -248,7 +248,7 @@ export function deriveStatus(s, live, nowMs = Date.now()) {
   if (live === 'working' || live === 'starting') return 'working'
   // A desktop-hosted session missing from the live list is not running, so
   // the heartbeat only speaks for sessions run by other processes: T3 Code
-  // (ACP), Kanban workers, CLI, messaging, cron.
+  // (ACP), CLI, messaging.
   if (!live && !DESKTOP_SOURCES.has(s.source) && isRunningElsewhere(s, nowMs)) return 'working'
   return 'idle'
 }
@@ -259,13 +259,11 @@ export function deriveStatus(s, live, nowMs = Date.now()) {
  *     "mark read" for that row
  *   - core never tracked it (kanban, CLI, messaging...): activity after the
  *     plugin's install/mark-all watermark or the row's own mark
- *   - job runs are never claimed unread by local marks
  */
 export function isUnread(s, key, read) {
   const last = toMs(s.last_active || s.started_at)
   const mark = read.ids[key] || 0
   if (s.last_read_at != null) return Boolean(s.unread) && last > mark
-  if (JOB_SOURCES.has(s.source)) return false
   return last > Math.max(read.since, mark)
 }
 

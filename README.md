@@ -70,7 +70,7 @@ Plugins cannot add a row inside the Chats list itself (Group chats, Agents, Pinn
 
 ## Not the same as the core Inbox
 
-Hermes Desktop already has an **Inbox** on the left rail. That one collects **scheduled-job (cron) deliveries**. This plugin is a **session list** across all profiles. They do not share data or ids (plugin id `session-inbox`, pane `session-inbox:list`; no route, so no clash with the core `/inbox` route). Cron sessions do appear here, but only in Settled unless Hermes itself marks them unread: their results are announced by the core Inbox.
+Hermes Desktop already has an **Inbox** on the left rail. That one collects **scheduled-job (cron) deliveries**. This plugin is a **session list** across all profiles. They do not share data or ids (plugin id `session-inbox`, pane `session-inbox:list`; no route, so no clash with the core `/inbox` route). Cron sessions do not appear here: their results are announced by the core Inbox.
 
 ## Honest limits
 
@@ -97,7 +97,12 @@ npm run check   # syntax check
 
 ## Not listed
 
-Subagent children and Kanban worker runs (`source` = `subagent` or `kanban`) never show in the Inbox. Subagents belong to their parent chat, Kanban runs belong to the Kanban board.
+These sessions never show in the Inbox, by `source`:
+
+- `subagent`: children belong to their parent chat
+- `kanban`: worker runs belong to the Kanban board
+- `cron`: scheduled and routine runs; the core Inbox announces their results
+- `oneshot`: `hermes -z` runs such as "say ok" pings and briefs between agents
 
 ## Credits
 

@@ -100,16 +100,17 @@ test('isUnread: core-tracked rows follow core, untracked rows follow local marks
   assert.equal(L.isUnread(sess('a', { source: 'kanban', last_active: ago(10) }), 'k', read), true)
   // untracked but individually marked after the activity: read
   assert.equal(L.isUnread(sess('a', { source: 'kanban', last_active: ago(10) }), 'k', { ...read, ids: { k: NOW - 60_000 } }), false)
-  // cron runs are never claimed unread by local marks
-  assert.equal(L.isUnread(sess('a', { source: 'cron', last_active: ago(10) }), 'k', read), false)
 })
 
-test('isListable drops hidden, archived, subagents, internal children, empty sessions', () => {
+test('isListable drops hidden, archived, subagents, kanban, cron, oneshot, internal children, empty sessions', () => {
   assert.equal(L.isListable(sess('a')), true)
   assert.equal(L.isListable(sess('a', { hidden: true })), false)
   assert.equal(L.isListable(sess('a', { archived: true })), false)
   assert.equal(L.isListable(sess('a', { source: 'subagent' })), false)
   assert.equal(L.isListable(sess('a', { source: 'kanban' })), false)
+  assert.equal(L.isListable(sess('a', { source: 'cron' })), false)
+  assert.equal(L.isListable(sess('a', { source: 'oneshot' })), false)
+  assert.equal(L.isListable(sess('a', { source: 'acp' })), true)
   assert.equal(L.isListable(sess('a', { is_internal_child: true })), false)
   assert.equal(L.isListable(sess('a', { message_count: 0 })), false)
   assert.equal(L.isListable(null), false)
