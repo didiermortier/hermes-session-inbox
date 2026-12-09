@@ -351,7 +351,10 @@ export function filterRows(rows, { agents = [], folders = [], query = '' } = {})
   return rows.filter(r => {
     if (want.size && !want.has(r.agent)) return false
     if (wantFolders.size && !wantFolders.has(r.folder)) return false
-    if (q && !`${r.title}\n${r.preview}\n${r.agent}\n${r.folder || ''}`.toLowerCase().includes(q)) return false
+    if (q) {
+      const hay = [r.title, r.preview, r.agent, r.folder || ''].join('\n').toLowerCase()
+      if (!hay.includes(q)) return false
+    }
     return true
   })
 }
@@ -595,7 +598,7 @@ export function folderInitials(name) {
 /** A stable hue (0-359) per folder name, so a folder keeps its colour. */
 export function folderHue(name) {
   let h = 5381
-  for (const ch of String(name || '')) h = (Math.imul(h, 33) + ch.charCodeAt(0)) >>> 0
+  for (const ch of String(name || '')) h = (Math.imul(h, 33) + ch.codePointAt(0)) >>> 0
   return h % 360
 }
 
