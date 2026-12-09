@@ -1,19 +1,86 @@
-# Session Inbox for Hermes Desktop
+<p align="center"><img src="assets/logo.svg" alt="Session Inbox logo: three sessions in a list with an orange, a green and a blue status dot" width="128"></p>
 
-One flat list of your sessions from **every** Hermes profile. Open it from a button on the left rail, or as an **Inbox** tab beside Chats.
+<h1 align="center">Session Inbox</h1>
 
-Hermes Desktop groups chats by agent. If you run several profiles (say `hermes`, `ops`, `dev`, `researcher`), finding "what needs me right now" means opening each one. This plugin puts all of them in one list, newest first, sorted into shelves:
+<p align="center">One flat list of your sessions from <b>every</b> Hermes profile.<br>A plugin for <a href="https://hermes-agent.nousresearch.com">Hermes Desktop</a>.</p>
 
-| Shelf | What lands there |
+<p align="center"><a href="#install"><b>Install</b></a> &nbsp;-&nbsp; <a href="#what-it-is">What it is</a> &nbsp;-&nbsp; <a href="#folder-pictures">Folder pictures</a> &nbsp;-&nbsp; MIT licence</p>
+
+<p align="center"><img src="assets/screenshot.png" alt="The Session Inbox panel: Ready for you on top, Working, Scheduled, Earlier and Archived pinned to the bottom" width="400"><br><sub>Layout preview, drawn with sample data.</sub></p>
+
+## What it is
+
+Hermes Desktop groups chats by agent. If you run several profiles (say one for work, one for coding, one for research), finding "what needs me right now" means opening each one. Session Inbox puts all of them in one list, like the inbox of a mail app:
+
+- **Ready for you** sits on top and is always open: pinned sessions, sessions whose reminder date has come, sessions with a question or an approval waiting, and finished ones.
+- **Working, Scheduled, Earlier and Archived** are pinned to the foot of the panel. One folds open at a time, so the gap between the two parts stays big.
+- Each row shows a status icon, the title, the age, the project folder and the agent's picture.
+- **Archive, Later and Pin** are labelled buttons (38 px, no hover needed, so they work on a touch screen).
+- **Later** parks a session until a date you choose. It comes back to the top when the date arrives.
+- **New session** starts a chat in any folder with the agent you pick.
+- **Folder pictures:** drop a `folder-icon.png` in a project folder and the row shows it instead of two coloured letters.
+
+It reads your sessions through the public Desktop plugin SDK. It writes only three things to Hermes: pin/unpin, archive/unarchive, and new session. Nothing is sent anywhere else, and there is no telemetry.
+
+## Install
+
+Needs **Hermes Desktop 0.23.6 or newer** (redesigned or classic shell).
+
+**1. In the app.** Capabilities, Plugins, **Install from Git**, then enter `didiermortier/hermes-session-inbox`. Hermes shows what the repo ships and asks you to confirm.
+
+**2. From a terminal.**
+
+```sh
+hermes plugins install didiermortier/hermes-session-inbox
+```
+
+**3. By link.** Paste this into your browser. GitHub does not make `hermes://` links clickable, so it is not a button here. Hermes opens, shows the same confirmation dialog, and installs nothing until you confirm.
+
+```
+hermes://plugin/install?repo=didiermortier/hermes-session-inbox&enable=1
+```
+
+Then switch the plugin on under Capabilities, Plugins (it installs switched off). Open it from the **Inbox** button on the left rail, with **Cmd-Shift-I**, or with Cmd-K and **Open Inbox (all agents)**.
+
+Update with `hermes plugins update session-inbox`. Remove with `hermes plugins remove session-inbox`.
+
+## Folder pictures
+
+A project can show its own picture instead of the two coloured letters. Put a file named **`folder-icon.png`** in the project folder. `.svg`, `.webp`, `.jpg`, `.jpeg` and `.gif` work too (png wins when several exist). The name can be `folder-icon`, `folder_icon`, `foldericon` or `folder icon`, in any case.
+
+- The picture shows on the row (folder badge) and in the folder filter. No file: the coloured letters stay.
+- If the folder itself has none, the plugin also looks in up to two parent folders. A worktree (`app/worktrees/<task>`) or a sub-repo (`app/src`) shows its project's picture. It stops at a folder called `Projects`, the home folder and the root.
+- Folders inside a `Hermes/Agents` folder never get a picture, even if one is there.
+- It reads the file through the Hermes backend (`/api/fs/list` and `/api/fs/read-data-url`), so it works for a folder on another machine too. Square works best. A picture is shrunk to 96 px and kept in plugin storage; a SVG over 160 KB is ignored.
+- It looks again every 10 minutes, so a new or changed icon shows up without a reload. Nothing is written to the folder.
+- Tip for a git repo: add `folder-icon.*` to `.git/info/exclude` to keep it out of `git status`, or commit it to share it.
+
+## The groups
+
+| Group | What lands there |
 |---|---|
-| **Needs you** | a question or approval is waiting (orange dot, "Input" badge) |
-| **Done** | finished, and stays here until **you** archive it. Opening it does not move it. Unread ones have a green dot and a "Done" badge |
-| **Working** | a turn is running (blue dot) |
-| **Pinned** | sessions you pinned in Hermes |
-| **Earlier** | older sessions that finished before the plugin started tracking Done (dimmed, folded on click, 25 at a time) |
-| **Archived** | sessions you archived from here (folded, 25 at a time) |
+| **Ready for you** | pinned sessions, sessions whose Later date has come (**Due**), sessions with a question or approval waiting (**Needs you**), and finished ones (**Done**). A Done session stays until **you** archive it. Opening it does not move it |
+| **Working** | a turn is running |
+| **Scheduled** | sessions you parked with **Later**, soonest first. Its header shows the next date |
+| **Earlier** | older sessions that finished before the plugin started tracking Done (dimmed, 25 at a time) |
+| **Archived** | sessions you archived from here (25 at a time) |
 
-Empty shelves are hidden. Each row is two lines: status dot, title, badge and age; under it the agent (coloured initial + name) and the folder. The header has mark-all-read, refresh, search and agent and folder filter chips. Click a row to open that session.
+Empty groups are hidden. Each row has two lines:
+
+1. A small status icon, then the whole width for the title, then the age. The icon is a question mark (needs you), a spinner (working), a clock (scheduled), a bell (due), a check (done) or a pin.
+2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name.
+
+The header has new session, mark-all-read, refresh and search. Under it: agent pictures (a small number shows how many wait for you) and folder badges as filters. Click a row to open that session.
+
+## Later (come back to this)
+
+**Later** parks a session until a date. It is the same session and the same chat; Hermes does not know about it. Only this plugin remembers the date, in its own storage (the last 300).
+
+- Offered on done, due and earlier rows. Not on sessions that are working or waiting for you.
+- The Later sheet has: Later today (18:00, only before 17:00), Tomorrow, This weekend (Saturday 09:00), Next week (Monday 09:00), In a month, and **Pick date and time**. Times are local.
+- A parked session sits under **Scheduled**. When its date comes it moves to **Ready for you** with a bell and "Due ...". The panel checks the clock every 15 seconds.
+- **Back to me now** on a scheduled row makes it due at once. Archiving a parked session drops its date.
+- Every Later shows a short message with **Undo**. A single Archive does too.
 
 ## Folders and new sessions
 
@@ -32,32 +99,15 @@ Every row shows a small folder tag next to the agent. The folder is the session'
 
 Archive is Hermes' own archive. An archived session leaves your Chats list and sits under **Archived** here. Nothing is deleted: messages are kept and **Unarchive** brings it back.
 
-- Click a row to open it. The clicked row also shows two labelled, finger-sized buttons under it: **Pin** / **Unpin** and **Archive** (**Unarchive** on archived rows). Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
+- Click a row to open it. The clicked row also shows labelled, finger-sized buttons (38 px) under it: **Archive**, **Later**, **Pin** / **Unpin** (**Unarchive** on archived rows). Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
 - A single click on Archive works on any session that is not running or waiting for you, even a pinned one or the one that is open. **Archive all** is stricter: it also skips pinned and the open session.
-- **Archive all** on the Done or Earlier shelf header archives that whole shelf (respects the agent and folder chips and search). It asks first and says how many.
+- **Archive N done** in the Ready for you header and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
 - Archived rows have an **Unarchive** button. Click an archived row to open it.
 - Archive is not offered for sessions that are working or waiting for you.
 - If you unarchive a session in Hermes yourself, the plugin notices after about 20 seconds and drops its record.
 - How it archives: the same two calls Desktop's own sidebar makes over REST (read the session's revision, then PATCH `archived`). The `session.archive` RPC does not work from a plugin: Desktop only allows it for sessions this window has open.
 
 The plugin writes only these to Hermes: pin/unpin (Hermes' own pins), archive/unarchive (Desktop's REST session PATCH) and creating a new session (`session.create`). Nothing else.
-
-## Install
-
-Requires **Hermes Desktop 0.23.6 or newer** (the redesigned shell or the classic one).
-
-1. Copy `plugin.js` to `~/.hermes/desktop-plugins/session-inbox/plugin.js` (the folder name must be `session-inbox`).
-
-   ```sh
-   mkdir -p ~/.hermes/desktop-plugins/session-inbox
-   curl -fsSL https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/main/plugin.js \
-     -o ~/.hermes/desktop-plugins/session-inbox/plugin.js
-   ```
-
-2. In Hermes Desktop press **Cmd-K** and run **Reload desktop plugins** (it also hot-reloads on its own).
-3. Click the **Inbox** button on the left rail, or press **Cmd-Shift-I**, or Cmd-K then **Open Inbox (all agents)**.
-
-Turn it off in Settings -> Plugins. Remove it by deleting the folder.
 
 ## Where it shows up
 
@@ -79,7 +129,7 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 - **Needs you / Working** come from each profile's live session list (`session.active_list`), which covers sessions this desktop's gateway hosts (chats you run in the app).
 - Sessions run by **other processes** (T3 Code / ACP, CLI, messaging gateways) are not in that live list. For those, "Working" uses the agent's own heartbeat: while a turn runs, the session keeps an activity text and re-stamps it at least once a minute; when the turn ends the text is cleared. So "Working" = not ended, activity text present, stamp younger than 3 minutes. (The backend's `is_active` flag is not used: it only means "active in the last 5 minutes", so a turn that finished a minute ago still looked like it was running.) A turn that is silent for over 3 minutes, or a process that died mid-turn, reads as idle. A pending question in such a session cannot be seen, so it never shows as "Needs you".
 - **Done (unread):** when Hermes tracks read-state for a session, its own unread flag is used. For sessions Hermes never tracked, the plugin keeps its own read marks in plugin storage: activity after you installed the plugin, opened the row, left the session, or pressed mark-all-read counts as new.
-- **Archived list:** Hermes does not let plugins list archived sessions, so the plugin remembers what you archived here (title, agent, id; the last 500) in its own storage. Sessions you archive in Hermes directly do not appear under Settled.
+- **Archived list:** Hermes does not let plugins list archived sessions, so the plugin remembers what you archived here (title, agent, id; the last 500) in its own storage. Sessions you archive in Hermes directly do not appear under Archived.
 - **Done** starts from when you first ran this version: sessions that finished before that are under Earlier.
 - **Pin/unpin** goes through Hermes' own pins; for a profile whose sessions the app has not loaded yet the pin may land a moment later.
 - No unsent-draft marker: the SDK does not expose drafts across profiles.
@@ -88,12 +138,17 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 
 ## Development
 
-`plugin.js` is the whole plugin: one plain ES module, no build step, loaded uncompiled. It only imports `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`.
+`desktop/plugin.js` is the whole plugin: one plain ES module, no build step, loaded uncompiled by the desktop app. It only imports `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`. `plugin.yaml` is the manifest.
 
 ```sh
-npm test        # node >= 22.15: pure logic tests with a stubbed SDK
-npm run check   # syntax check
+npm test                      # node >= 22.15: pure logic tests with a stubbed SDK
+npm run check                 # syntax check
+hermes plugins validate .     # the same gate the plugin catalog uses
 ```
+
+To work on it live, link the checkout into your plugins folder (`ln -s "$PWD" ~/.hermes/plugins/session-inbox`); the app hot-reloads `desktop/plugin.js` on every save.
+
+`validate` passes. It flags two things you should know about: the plugin calls the Desktop REST door (`window.hermesDesktop.api`) for archiving and for reading folder pictures, because the SDK has no call for either yet. That is why it is installed from this repository and is not in the curated catalog.
 
 ## Not listed
 

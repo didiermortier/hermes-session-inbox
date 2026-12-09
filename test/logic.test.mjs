@@ -1,9 +1,9 @@
-// Pure-logic tests for plugin.js with a stubbed SDK.
+// Pure-logic tests for desktop/plugin.js with a stubbed SDK.
 // Run: node --import ./test/register-stubs.mjs --test test/
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import plugin, { _internals as L } from '../plugin.js'
+import plugin, { _internals as L } from '../desktop/plugin.js'
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
 const sec = ms => ms / 1000
@@ -38,7 +38,7 @@ test('plugin contract: id matches folder, register is a function', () => {
 test('agentName maps default to hermes', () => {
   assert.equal(L.agentName('default'), 'hermes')
   assert.equal(L.agentName(''), 'hermes')
-  assert.equal(L.agentName('ops'), 'ops')
+  assert.equal(L.agentName('work'), 'work')
 })
 
 test('shortAge buckets', () => {
@@ -134,13 +134,13 @@ const fixture = () => [
   },
   {
     ok: true,
-    profile: 'ops',
-    route: route('ops'),
+    profile: 'work',
+    route: route('work'),
     sessions: [
-      sess('o1', { profile: 'ops', source: 'acp', is_active: true, last_active: ago(1), ...running(20) }),
-      sess('o2', { profile: 'ops', source: 'acp', last_active: ago(20) }),
-      sess('same', { profile: 'ops', last_active: ago(5000) }),
-      sess('o-sub', { profile: 'ops', source: 'subagent' })
+      sess('o1', { profile: 'work', source: 'acp', is_active: true, last_active: ago(1), ...running(20) }),
+      sess('o2', { profile: 'work', source: 'acp', last_active: ago(20) }),
+      sess('same', { profile: 'work', last_active: ago(5000) }),
+      sess('o-sub', { profile: 'work', source: 'subagent' })
     ],
     live: null
   },
@@ -153,42 +153,41 @@ test('buildRows merges profiles, keys by profile, sorts by recency', () => {
   assert.deepEqual(
     rows.map(r => r.key),
     [
-      'local|ops|o1',
+      'local|work|o1',
       'local|default|d1',
-      'local|ops|o2',
+      'local|work|o2',
       'local|default|d2',
       'local|default|d3',
       'local|default|same',
-      'local|ops|same'
+      'local|work|same'
     ]
   )
   const by = Object.fromEntries(rows.map(r => [r.key, r]))
   assert.equal(by['local|default|d1'].status, 'needs')
-  assert.equal(by['local|ops|o1'].status, 'working')
-  assert.equal(by['local|ops|o2'].status, 'unread') // acp (non-desktop), finished after install
+  assert.equal(by['local|work|o1'].status, 'working')
+  assert.equal(by['local|work|o2'].status, 'unread') // acp (non-desktop), finished after install
   assert.equal(by['local|default|d2'].status, 'idle')
   assert.equal(by['local|default|d1'].agent, 'hermes')
-  assert.equal(by['local|ops|o2'].route.targetProfile, 'ops')
+  assert.equal(by['local|work|o2'].route.targetProfile, 'work')
 })
 
 test('focused session is never unread; pin overrides win until refetch', () => {
   const read = { since: NOW - 60 * 60_000, ids: {} }
-  const rows = L.buildRows(fixture(), { read, nowMs: NOW, focusedKey: 'local|ops|o2', pinOverrides: { 'local|default|d3': true } })
+  const rows = L.buildRows(fixture(), { read, nowMs: NOW, focusedKey: 'local|work|o2', pinOverrides: { 'local|default|d3': true } })
   const by = Object.fromEntries(rows.map(r => [r.key, r]))
-  assert.equal(by['local|ops|o2'].status, 'idle')
+  assert.equal(by['local|work|o2'].status, 'idle')
   assert.equal(by['local|default|d3'].pinned, true)
 })
 
-test('groupShelves: order Needs, Done, Working, Pinned, Earlier, Settled; empty shelves dropped', () => {
+test('groupShelves: Ready for you, Working, Scheduled, Earlier, Archived; empty groups dropped', () => {
   const read = { since: NOW - 60 * 60_000, ids: {} }
   const shelves = L.groupShelves(L.buildRows(fixture(), { read, nowMs: NOW }))
   assert.deepEqual(
     shelves.map(s => [s.id, s.rows.map(r => r.id)]),
     [
-      ['needs', ['d1']],
-      ['done', ['o2']],
+      // pinned first, then needs you, then done
+      ['ready', ['d2', 'd1', 'o2']],
       ['working', ['o1']],
-      ['pinned', ['d2']],
       ['earlier', ['d3', 'same', 'same']]
     ]
   )
@@ -199,9 +198,9 @@ test('groupShelves: order Needs, Done, Working, Pinned, Earlier, Settled; empty 
 test('filterRows by agent chips and search', () => {
   const read = { since: NOW - 60 * 60_000, ids: {} }
   const rows = L.buildRows(fixture(), { read, nowMs: NOW })
-  assert.equal(L.filterRows(rows, { agents: ['ops'] }).length, 3)
+  assert.equal(L.filterRows(rows, { agents: ['work'] }).length, 3)
   assert.equal(L.filterRows(rows, { agents: ['hermes'] }).length, 4)
-  assert.equal(L.filterRows(rows, { agents: ['hermes', 'ops'] }).length, 7)
+  assert.equal(L.filterRows(rows, { agents: ['hermes', 'work'] }).length, 7)
   assert.deepEqual(L.filterRows(rows, { query: 'T-D2' }).map(r => r.id), ['d2'])
   assert.equal(L.filterRows(rows, { query: '   ' }).length, 7)
 })
@@ -236,13 +235,14 @@ test('Done stays Done after you open it: finished after doneSince, until settled
   const shelves = L.groupShelves(rows, { doneSince })
   const ids = id => (shelves.find(s => s.id === id)?.rows || []).map(r => r.id)
   // d3 finished 3000 min ago = exactly doneSince, not after: Earlier. o2 (20 min ago) is Done though read.
-  assert.ok(ids('done').includes('o2'))
+  assert.ok(ids('ready').includes('o2'))
   assert.ok(!ids('earlier').includes('o2'))
   assert.ok(ids('earlier').includes('d3'))
   // older than doneSince: Earlier
   assert.ok(ids('earlier').includes('same'))
-  // pinned and live shelves are unaffected
-  assert.deepEqual(ids('pinned'), ['d2'])
+  // pinned and live sessions are unaffected
+  assert.ok(ids('ready').includes('d2'))
+  assert.deepEqual(ids('working'), ['o1'])
 })
 
 test('canSettle: single click may archive anything idle (even pinned or open); bulk skips pinned and open', () => {
@@ -287,14 +287,14 @@ test('settled records: add, cap, remove, prune only after the archive had time t
 
 test('settledRows: newest settled first, shaped as rows, and filterable', () => {
   const m = {
-    a: { key: 'a', id: 'a', profile: 'ops', connectionId: 'local', agent: 'ops', title: 'Old one', lastActive: 5, settledAt: 10 },
+    a: { key: 'a', id: 'a', profile: 'work', connectionId: 'local', agent: 'work', title: 'Old one', lastActive: 5, settledAt: 10 },
     b: { key: 'b', id: 'b', profile: 'dev', connectionId: 'local', agent: 'dev', title: 'New one', lastActive: 6, settledAt: 20 }
   }
   const rows = L.settledRows(m)
   assert.deepEqual(rows.map(r => r.id), ['b', 'a'])
   assert.equal(rows[0].settled, true)
   assert.equal(rows[0].status, 'settled')
-  assert.deepEqual(L.filterRows(rows, { agents: ['ops'] }).map(r => r.id), ['a'])
+  assert.deepEqual(L.filterRows(rows, { agents: ['work'] }).map(r => r.id), ['a'])
   assert.deepEqual(L.filterRows(rows, { query: 'new' }).map(r => r.id), ['b'])
   const shelves = L.groupShelves([], { settled: rows })
   assert.deepEqual(shelves.map(s => s.id), ['settled'])
@@ -391,7 +391,7 @@ test('folder helpers: normPath, folderOf, folderName, folderDisplay', () => {
   assert.equal(L.normPath(null), '')
   assert.equal(L.normPath('C:\\work\\x\\'), 'C:\\work\\x')
   // repo root wins over cwd (a worktree session belongs to its project)
-  assert.equal(L.folderOf({ git_repo_root: '/p/placita', cwd: '/p/placita/worktrees/t1' }), '/p/placita')
+  assert.equal(L.folderOf({ git_repo_root: '/p/garden', cwd: '/p/garden/worktrees/t1' }), '/p/garden')
   assert.equal(L.folderOf({ cwd: '/p/x/' }), '/p/x')
   assert.equal(L.folderOf({ cwd: 'nope' }), '')
   assert.equal(L.folderOf({}), '')
@@ -401,9 +401,9 @@ test('folder helpers: normPath, folderOf, folderName, folderDisplay', () => {
   assert.equal(L.isInternalFolder('/Users/me/.hermes/kanban/workspaces/t_1'), true)
   assert.equal(L.isInternalFolder('/Users/me/Hermes/Projects/kanban-board'), false)
 
-  assert.equal(L.folderName('/Users/d/Hermes/Projects/placita'), 'placita')
+  assert.equal(L.folderName('/Users/me/Hermes/Projects/garden'), 'garden')
   assert.equal(L.folderName('/'), '/')
-  assert.equal(L.folderDisplay('/Users/didier/Hermes/x'), '~/Hermes/x')
+  assert.equal(L.folderDisplay('/Users/me/Hermes/x'), '~/Hermes/x')
   assert.equal(L.folderDisplay('/opt/x'), '/opt/x')
 })
 
@@ -411,7 +411,7 @@ test('settledRows drops old records from Kanban task folders', () => {
   const now = NOW
   const map = {
     a: { key: 'a', id: 'a', profile: 'dev', agent: 'dev', folder: '/p/x', title: 'keep', lastActive: 1, settledAt: now },
-    b: { key: 'b', id: 'b', profile: 'ops', agent: 'ops', folder: '/Users/me/.hermes/kanban/workspaces/t_1', title: 'drop', lastActive: 1, settledAt: now }
+    b: { key: 'b', id: 'b', profile: 'work', agent: 'work', folder: '/Users/me/.hermes/kanban/workspaces/t_1', title: 'drop', lastActive: 1, settledAt: now }
   }
   assert.deepEqual(L.settledRows(map).map(r => r.id), ['a'])
 })
@@ -424,29 +424,29 @@ test('buildRows carries the folder; filterRows filters by it; search matches the
       route: { connectionId: 'local', profile: 'dev' },
       live: [],
       sessions: [
-        { id: 'a', message_count: 2, last_active: 100, title: 'one', cwd: '/p/placita/worktrees/t', git_repo_root: '/p/placita', source: 'acp' },
+        { id: 'a', message_count: 2, last_active: 100, title: 'one', cwd: '/p/garden/worktrees/t', git_repo_root: '/p/garden', source: 'acp' },
         { id: 'b', message_count: 2, last_active: 90, title: 'two', cwd: '/p/site', source: 'acp' },
         { id: 'c', message_count: 2, last_active: 80, title: 'three', source: 'acp' }
       ]
     }
   ]
   const rows = L.buildRows(results, { read: L.freshReadState(0), nowMs: 1e6 })
-  assert.deepEqual(rows.map(r => r.folder), ['/p/placita', '/p/site', ''])
+  assert.deepEqual(rows.map(r => r.folder), ['/p/garden', '/p/site', ''])
   assert.deepEqual(L.filterRows(rows, { folders: ['/p/site'] }).map(r => r.id), ['b'])
-  assert.deepEqual(L.filterRows(rows, { folders: ['/p/site', '/p/placita'] }).map(r => r.id), ['a', 'b'])
-  assert.deepEqual(L.filterRows(rows, { query: 'placita' }).map(r => r.id), ['a'])
+  assert.deepEqual(L.filterRows(rows, { folders: ['/p/site', '/p/garden'] }).map(r => r.id), ['a', 'b'])
+  assert.deepEqual(L.filterRows(rows, { query: 'garden' }).map(r => r.id), ['a'])
   assert.equal(L.filterRows(rows, { folders: [] }).length, 3)
   // settled records keep the folder
   const rec = L.addSettled({}, [rows[0]], 5)
-  assert.equal(L.settledRows(rec)[0].folder, '/p/placita')
+  assert.equal(L.settledRows(rec)[0].folder, '/p/garden')
 })
 
 test('collectFolders: merges sessions and added folders, newest first, agents by recency', () => {
   const rows = [
     { folder: '/p/a', agent: 'dev', lastActive: 300 },
-    { folder: '/p/a', agent: 'ops', lastActive: 500 },
+    { folder: '/p/a', agent: 'work', lastActive: 500 },
     { folder: '/p/a', agent: 'dev', lastActive: 100 },
-    { folder: '/p/b', agent: 'ops', lastActive: 400 },
+    { folder: '/p/b', agent: 'work', lastActive: 400 },
     { folder: '', agent: 'dev', lastActive: 999 }
   ]
   const added = {
@@ -457,10 +457,10 @@ test('collectFolders: merges sessions and added folders, newest first, agents by
   assert.deepEqual(f.map(x => x.path), ['/p/b', '/p/a', '/p/new'].sort((p, q) => ({ '/p/b': 600, '/p/a': 500, '/p/new': 450 })[q] - ({ '/p/b': 600, '/p/a': 500, '/p/new': 450 })[p]))
   const a = f.find(x => x.path === '/p/a')
   assert.equal(a.count, 3)
-  assert.deepEqual(a.agents, ['ops', 'dev'])
+  assert.deepEqual(a.agents, ['work', 'dev'])
   assert.equal(a.name, 'a')
   const b = f.find(x => x.path === '/p/b')
-  assert.deepEqual(b.agents, ['dev', 'ops']) // the agent you started there last comes first
+  assert.deepEqual(b.agents, ['dev', 'work']) // the agent you started there last comes first
   assert.equal(b.added, true)
   const n = f.find(x => x.path === '/p/new')
   assert.equal(n.count, 0)
@@ -475,8 +475,8 @@ test('folder records: add (idempotent), mark used, remove, ignore junk paths', (
   m = L.markFolderUsed(m, '/p/x', 'dev', 20)
   assert.equal(m['/p/x'].lastAgent, 'dev')
   assert.equal(m['/p/x'].usedAt, 20)
-  m = L.markFolderUsed(m, '/p/y', 'ops', 30) // a folder first seen from sessions gets a record too
-  assert.equal(m['/p/y'].lastAgent, 'ops')
+  m = L.markFolderUsed(m, '/p/y', 'work', 30) // a folder first seen from sessions gets a record too
+  assert.equal(m['/p/y'].lastAgent, 'work')
   assert.deepEqual(Object.keys(L.removeFolderRecord(m, '/p/x')), ['/p/y'])
 })
 
@@ -486,17 +486,17 @@ test('startSession: session.create with the folder as explicit cwd, then opens i
   const opened = []
   host.requestProfile = async (route, method, params, timeout, opts) => {
     calls.push({ route, method, params, timeout, opts })
-    return { session_id: 'live-1', stored_session_id: 'stored-1', info: { cwd: '/p/placita' } }
+    return { session_id: 'live-1', stored_session_id: 'stored-1', info: { cwd: '/p/garden' } }
   }
   host.openSession = async (id, o) => opened.push([id, o])
   const route = { connectionId: 'local', profile: 'dev', targetProfile: 'dev', mode: 'local' }
-  const out = await L.startSession('/p/placita/', route)
+  const out = await L.startSession('/p/garden/', route)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].method, 'session.create')
-  assert.deepEqual(calls[0].params, { cols: 96, source: 'desktop', cwd: '/p/placita', cwd_explicit: true, profile: 'dev' })
+  assert.deepEqual(calls[0].params, { cols: 96, source: 'desktop', cwd: '/p/garden', cwd_explicit: true, profile: 'dev' })
   assert.deepEqual(calls[0].opts, { spawnPriority: 'foreground' })
   assert.deepEqual(opened, [['stored-1', { profile: 'dev', route }]])
-  assert.deepEqual(out, { id: 'stored-1', cwd: '/p/placita' })
+  assert.deepEqual(out, { id: 'stored-1', cwd: '/p/garden' })
 
   // no stored id: falls back to the live id
   host.requestProfile = async () => ({ session_id: 'live-2' })
@@ -513,6 +513,236 @@ test('startSession: session.create with the folder as explicit cwd, then opens i
   await assert.rejects(() => L.startSession('relative', route), /not a folder/)
   await assert.rejects(() => L.startSession('/p/z', null), /no route/)
   assert.equal(opened.length, 0)
+})
+
+const at = (y, mo, d, h = 9, mi = 0) => new Date(y, mo - 1, d, h, mi, 0, 0).getTime()
+
+test('isDoneRow and rowIconKind: one icon per state, needs you first', () => {
+  const r = (o = {}) => ({ status: 'idle', lastActive: 100, pinned: false, due: false, ...o })
+  assert.equal(L.isDoneRow(r({ status: 'unread' })), true)
+  assert.equal(L.isDoneRow(r(), 50), true) // finished after doneSince
+  assert.equal(L.isDoneRow(r(), 100), false) // exactly doneSince is not after
+  assert.equal(L.isDoneRow(r({ settled: true, status: 'unread' })), false)
+  assert.equal(L.rowIconKind(r({ status: 'needs', pinned: true })), 'needs')
+  assert.equal(L.rowIconKind(r({ status: 'working' })), 'working')
+  assert.equal(L.rowIconKind(r({ status: 'scheduled' })), 'scheduled')
+  assert.equal(L.rowIconKind(r({ due: true, status: 'unread' })), 'due')
+  assert.equal(L.rowIconKind(r({ status: 'unread' })), 'done')
+  assert.equal(L.rowIconKind(r({ pinned: true })), 'pinned')
+  assert.equal(L.rowIconKind(r()), null)
+  assert.equal(L.rowIconKind(r({ settled: true })), null)
+})
+
+test('Later: a future date parks a quiet session; running or waiting ones show as they are', () => {
+  const read = { since: NOW - 60 * 60_000, ids: {} }
+  const later = NOW + 3 * 86_400_000
+  const scheduled = {
+    'local|default|d3': { dueAt: later }, // idle -> scheduled
+    'local|work|o2': { dueAt: later }, // unread -> scheduled
+    'local|default|d1': { dueAt: later }, // waiting for you: stays needs
+    'local|work|o1': { dueAt: later } // working: stays working
+  }
+  const by = Object.fromEntries(L.buildRows(fixture(), { read, nowMs: NOW, scheduled }).map(r => [r.key, r]))
+  assert.equal(by['local|default|d3'].status, 'scheduled')
+  assert.equal(by['local|default|d3'].dueAt, later)
+  assert.equal(by['local|default|d3'].due, false)
+  assert.equal(by['local|work|o2'].status, 'scheduled')
+  assert.equal(by['local|default|d1'].status, 'needs')
+  assert.equal(by['local|work|o1'].status, 'working')
+  assert.equal(by['local|default|same'].dueAt, 0)
+})
+
+test('Later: a date that has passed makes the row due and sends it to Ready for you', () => {
+  const read = { since: NOW - 60 * 60_000, ids: {} }
+  const scheduled = { 'local|default|d3': { dueAt: NOW - 60_000 } }
+  const rows = L.buildRows(fixture(), { read, nowMs: NOW, scheduled })
+  const d3 = rows.find(r => r.key === 'local|default|d3')
+  assert.equal(d3.due, true)
+  assert.equal(d3.status, 'idle')
+  const shelves = L.groupShelves(rows)
+  const ready = shelves.find(s => s.id === 'ready').rows.map(r => r.id)
+  // pinned, then due, then needs you, then done
+  assert.deepEqual(ready, ['d2', 'd3', 'd1', 'o2'])
+  assert.ok(!shelves.find(s => s.id === 'earlier').rows.some(r => r.id === 'd3'))
+})
+
+test('Scheduled shelf: soonest date first, and it sits between Working and Earlier', () => {
+  const read = { since: NOW - 60 * 60_000, ids: {} }
+  const scheduled = {
+    'local|default|d3': { dueAt: NOW + 5 * 86_400_000 },
+    'local|default|same': { dueAt: NOW + 1 * 86_400_000 }
+  }
+  const shelves = L.groupShelves(L.buildRows(fixture(), { read, nowMs: NOW, scheduled }))
+  assert.deepEqual(shelves.map(s => s.id), ['ready', 'working', 'scheduled', 'earlier'])
+  const sch = shelves.find(s => s.id === 'scheduled').rows
+  assert.deepEqual(sch.map(r => [r.key, r.status]), [
+    ['local|default|same', 'scheduled'],
+    ['local|default|d3', 'scheduled']
+  ])
+})
+
+test('scheduled records: add, replace, remove, cap, parse junk', () => {
+  const row = { key: 'local|work|x', id: 'x', profile: 'work', connectionId: 'local', agent: 'work', folder: '/p', title: 'T' }
+  let m = L.addScheduled({}, row, NOW + 1000, NOW)
+  assert.equal(m['local|work|x'].dueAt, NOW + 1000)
+  assert.equal(m['local|work|x'].setAt, NOW)
+  m = L.addScheduled(m, row, NOW + 2000, NOW + 5)
+  assert.equal(Object.keys(m).length, 1)
+  assert.equal(m['local|work|x'].dueAt, NOW + 2000)
+  assert.equal(L.addScheduled(m, row, 0, NOW), m) // no date: nothing changes
+  assert.deepEqual(L.removeScheduled(m, ['local|work|x']), {})
+  // cap keeps the newest
+  let big = {}
+  for (let i = 0; i < 5; i += 1) big = L.addScheduled(big, { ...row, key: `k${i}`, id: `k${i}` }, NOW + 1000, NOW + i, 3)
+  assert.deepEqual(Object.keys(big).sort(), ['k2', 'k3', 'k4'])
+  // junk from storage is dropped
+  assert.deepEqual(L.parseScheduled(null), {})
+  assert.deepEqual(L.parseScheduled([1]), {})
+  assert.deepEqual(Object.keys(L.parseScheduled({ a: { dueAt: 5 }, b: { dueAt: 'x' }, c: 7 })), ['a'])
+})
+
+test('scheduleOptions: quick choices in local time', () => {
+  // Wednesday 9 Dec 2026, 10:00
+  const wed = L.scheduleOptions(at(2026, 12, 9, 10))
+  assert.deepEqual(wed.map(o => o.id), ['later', 'tomorrow', 'weekend', 'week', 'month'])
+  assert.equal(wed[0].at, at(2026, 12, 9, 18))
+  assert.equal(wed[1].at, at(2026, 12, 10))
+  assert.equal(wed[2].at, at(2026, 12, 12)) // Saturday
+  assert.equal(wed[3].at, at(2026, 12, 14)) // Monday
+  assert.equal(wed[4].at, at(2027, 1, 9))
+  // Friday evening: no "Later today"
+  const fri = L.scheduleOptions(at(2026, 12, 11, 17, 30))
+  assert.ok(!fri.some(o => o.id === 'later'))
+  // Saturday is tomorrow: "This weekend" would be the same moment, so it is listed once
+  assert.deepEqual(fri.map(o => o.id), ['tomorrow', 'week', 'month'])
+  assert.equal(fri[0].at, at(2026, 12, 12))
+  // Saturday: it is the weekend already; next week is Monday
+  const sat = L.scheduleOptions(at(2026, 12, 12, 10))
+  assert.ok(!sat.some(o => o.id === 'weekend'))
+  assert.equal(sat.find(o => o.id === 'week').at, at(2026, 12, 14))
+  // Sunday: Monday is tomorrow, listed once
+  const sun = L.scheduleOptions(at(2026, 12, 13, 10))
+  assert.deepEqual(sun.map(o => o.id), ['later', 'tomorrow', 'month'])
+  // 31 Jan + one month = 28 Feb (not 3 Mar)
+  assert.equal(L.scheduleOptions(at(2027, 1, 31, 10)).find(o => o.id === 'month').at, at(2027, 2, 28))
+  // every choice is in the future
+  for (const o of wed) assert.ok(o.at > at(2026, 12, 9, 10))
+})
+
+test('parseWhen, toLocalInput and formatWhen', () => {
+  const now = at(2026, 12, 9, 10)
+  assert.equal(L.parseWhen('2026-12-14T09:00', now), at(2026, 12, 14))
+  assert.equal(L.parseWhen('2026-12-09T09:00', now), 0) // in the past
+  assert.equal(L.parseWhen('', now), 0)
+  assert.equal(L.parseWhen('not a date', now), 0)
+  assert.equal(L.toLocalInput(at(2026, 12, 14, 9, 5)), '2026-12-14T09:05')
+  assert.equal(L.parseWhen(L.toLocalInput(at(2026, 12, 14, 9, 5)), now), at(2026, 12, 14, 9, 5))
+  assert.match(L.formatWhen(at(2026, 12, 9, 18), now), /^Today, /)
+  assert.match(L.formatWhen(at(2026, 12, 10, 9), now), /^Tomorrow, /)
+  const later = L.formatWhen(at(2026, 12, 14, 9), now)
+  assert.ok(!/^(Today|Tomorrow)/.test(later))
+  assert.ok(!later.includes('2026'))
+  assert.ok(L.formatWhen(at(2027, 1, 14, 9), now).includes('2027'))
+})
+
+test('folder badges: two letters, stable colour', () => {
+  assert.equal(L.folderInitials('hermes-session-inbox'), 'HS')
+  assert.equal(L.folderInitials('Garden'), 'GA')
+  assert.equal(L.folderInitials('work'), 'WO')
+  assert.equal(L.folderInitials('x'), 'X')
+  assert.equal(L.folderInitials(''), '?')
+  assert.equal(L.folderHue('Garden'), L.folderHue('Garden'))
+  assert.ok(L.folderHue('Garden') >= 0 && L.folderHue('Garden') < 360)
+  assert.notEqual(L.folderHue('Garden'), L.folderHue('work'))
+})
+
+test('isAgentFolder and iconSearchPaths: project folders, their parents, never agent folders', () => {
+  assert.equal(L.isAgentFolder('/Users/me/Hermes/Agents/coder'), true)
+  assert.equal(L.isAgentFolder('/Users/me/Hermes/Agents'), true)
+  assert.equal(L.isAgentFolder('/Users/me/Hermes/Projects/Garden'), false)
+  assert.equal(L.isAgentFolder('/Users/me/Hermes/AgentsFoo'), false)
+  assert.deepEqual(L.iconSearchPaths('/Users/me/Hermes/Agents/coder'), [])
+  assert.deepEqual(L.iconSearchPaths('/Users/me/.hermes/kanban/workspaces/t_1'), [])
+  assert.deepEqual(L.iconSearchPaths(''), [])
+  // a project folder: itself only (the parent is the Projects container)
+  assert.deepEqual(L.iconSearchPaths('/Users/me/Hermes/Projects/Today'), ['/Users/me/Hermes/Projects/Today'])
+  // a sub-repo or worktree also looks in its project folder
+  assert.deepEqual(L.iconSearchPaths('/Users/me/Hermes/Projects/Garden/garden'), [
+    '/Users/me/Hermes/Projects/Garden/garden',
+    '/Users/me/Hermes/Projects/Garden'
+  ])
+  assert.deepEqual(L.iconSearchPaths('/Users/me/Hermes/Projects/Garden/worktrees/feature-x'), [
+    '/Users/me/Hermes/Projects/Garden/worktrees/feature-x',
+    '/Users/me/Hermes/Projects/Garden/worktrees',
+    '/Users/me/Hermes/Projects/Garden'
+  ])
+  // never up to the home folder or the root
+  assert.deepEqual(L.iconSearchPaths('/Users/me/code'), ['/Users/me/code'])
+  assert.deepEqual(L.iconSearchPaths('/srv'), ['/srv'])
+})
+
+test('pickIconFile: folder-icon in any spelling, png first, files only', () => {
+  const f = name => ({ name, isDirectory: false })
+  assert.equal(L.pickIconFile([f('README.md'), f('folder-icon.png')]), 'folder-icon.png')
+  assert.equal(L.pickIconFile([f('Folder_Icon.PNG')]), 'Folder_Icon.PNG')
+  assert.equal(L.pickIconFile([f('foldericon.svg')]), 'foldericon.svg')
+  assert.equal(L.pickIconFile([f('folder icon.webp')]), 'folder icon.webp')
+  assert.equal(L.pickIconFile([f('folder-icon.svg'), f('folder-icon.png'), f('folder-icon.jpg')]), 'folder-icon.png')
+  assert.equal(L.pickIconFile([f('folder-icon.jpg'), f('folder-icon.svg')]), 'folder-icon.svg')
+  // not an icon: other names, other types, folders, no extension
+  assert.equal(L.pickIconFile([f('icon.png'), f('logo.png'), f('folder-icon.txt'), f('folder-icon.png.bak'), f('folder-icon')]), '')
+  assert.equal(L.pickIconFile([{ name: 'folder-icon.png', isDirectory: true }]), '')
+  assert.equal(L.pickIconFile([]), '')
+  assert.equal(L.pickIconFile(null), '')
+})
+
+test('icon cache: fresh, trim, parse junk', () => {
+  assert.equal(L.iconFresh({ url: '', at: NOW - 1000 }, NOW), true)
+  assert.equal(L.iconFresh({ url: '', at: NOW - 3_600_000 }, NOW), false)
+  assert.equal(L.iconFresh(undefined, NOW), false)
+  const m = { a: { url: 'x', at: 1 }, b: { url: 'y', at: 3 }, c: { url: 'z', at: 2 } }
+  assert.deepEqual(Object.keys(L.trimIcons(m, 2)).sort(), ['b', 'c'])
+  assert.deepEqual(L.parseIcons(null), {})
+  assert.deepEqual(L.parseIcons([1]), {})
+  assert.deepEqual(L.parseIcons({ a: { url: 'data:image/png;base64,AA', at: 5 }, b: { url: 5 }, c: 'x', d: { url: 'q'.repeat(200_000), at: 1 } }), {
+    a: { url: 'data:image/png;base64,AA', at: 5 }
+  })
+})
+
+test('resolveFolderIcon: reads the picture through the REST door, walks up, falls back to nothing', async () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgo='
+  const calls = []
+  const fake = tree => async ({ path, connectionId }) => {
+    calls.push({ path, connectionId })
+    const u = new URL(path, 'http://x')
+    const p = u.searchParams.get('path')
+    if (u.pathname === '/api/fs/list') return tree[p] ? { entries: tree[p].map(name => ({ name, isDirectory: false })) } : { entries: [], error: 'ENOENT' }
+    if (u.pathname === '/api/fs/read-data-url') return { dataUrl: PNG }
+    throw new Error('unexpected ' + path)
+  }
+  const route = { connectionId: 'c1', profile: 'work', targetProfile: 'work' }
+  // icon in the folder itself
+  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', fake({ '/Users/me/Hermes/Projects/Today': ['a.md', 'folder-icon.png'] })), PNG)
+  const read = calls.find(c => c.path.startsWith('/api/fs/read-data-url'))
+  assert.ok(read.path.includes(encodeURIComponent('/Users/me/Hermes/Projects/Today/folder-icon.png')))
+  assert.ok(read.path.includes('profile=work'))
+  assert.equal(read.connectionId, 'c1')
+  // icon one level up (a sub-repo)
+  assert.equal(
+    await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Garden/garden', fake({ '/Users/me/Hermes/Projects/Garden/garden': ['src'], '/Users/me/Hermes/Projects/Garden': ['folder-icon.svg'] })),
+    PNG
+  )
+  // no icon anywhere: ''
+  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', fake({ '/Users/me/Hermes/Projects/Today': ['a.md'] })), '')
+  // agent folder: no calls at all
+  calls.length = 0
+  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Agents/coder', fake({ '/Users/me/Hermes/Agents/coder': ['folder-icon.png'] })), '')
+  assert.equal(calls.length, 0)
+  // door missing, door throwing, not an image: ''
+  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', null), '')
+  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', async () => { throw new Error('down') }), '')
+  const notImage = async ({ path }) => (path.includes('/list') ? { entries: [{ name: 'folder-icon.png', isDirectory: false }] } : { dataUrl: 'data:text/plain;base64,AA' })
+  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', notImage), '')
 })
 
 test('register() wires a docked pane, a rail button + page, a palette command and a keybind', () => {
@@ -583,7 +813,7 @@ test('folder browser helpers: listFolders, parentFolder, browseStart', async () 
   const boom = await L.listFolders(route, '/boom')
   assert.match(boom.error, /403/)
 
-  assert.equal(await L.browseStart(route, [{ path: '/Users/d/Hermes/Projects/placita' }]), '/Users/d/Hermes/Projects')
+  assert.equal(await L.browseStart(route, [{ path: '/Users/me/Hermes/Projects/garden' }]), '/Users/me/Hermes/Projects')
   assert.equal(await L.browseStart(route, []), '/home/me/work')
   globalThis.window = {}
   const none = await L.listFolders(route, '/p')

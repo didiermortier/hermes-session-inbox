@@ -1,0 +1,13 @@
+name: session-inbox
+label: Session Inbox
+version: 1.0.0
+author: Didier Mortier
+homepage: https://github.com/didiermortier/hermes-session-inbox
+description: >
+  One flat list of sessions from every Hermes profile, for Hermes Desktop.
+  "Ready for you" (needs you, done, due, pinned) sits on top; Working,
+  Scheduled, Earlier and Archived are pinned to the bottom. Archive, pin and
+  "Later" (come back on a date) from the list, start a new session in any
+  folder, and show a project's own picture from folder-icon.png.
+  Desktop-only (desktop/plugin.js); no agent tools, hooks or env vars.
+tags: [desktop, sessions, inbox, productivity]
