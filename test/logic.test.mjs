@@ -575,6 +575,41 @@ test('Later: a date that has passed makes the row due and sends it to Ready for 
   assert.ok(!shelves.find(s => s.id === 'earlier').rows.some(r => r.id === 'd3'))
 })
 
+test('Later: working in a session after it was parked clears its date and the Due tag', () => {
+  const read = { since: NOW - 60 * 60_000, ids: {} }
+  const min = 60_000
+  const scheduled = {
+    // parked 10 min before its last activity, date passed: due is spent
+    'local|default|d3': { dueAt: NOW - min, setAt: NOW - 3010 * min },
+    // running now, parked yesterday with a date this morning: no Due on the Working row
+    'local|work|o1': { dueAt: NOW - 3 * 60 * min, setAt: NOW - 24 * 60 * min },
+    // future date, but you picked it up again: no longer parked
+    'local|work|o2': { dueAt: NOW + 86_400_000, setAt: NOW - 30 * min },
+    // last activity within the grace after parking (end-of-turn write): still due
+    'local|default|same': { dueAt: NOW - min, setAt: NOW - 4000 * min - 30_000 }
+  }
+  const rows = L.buildRows(fixture(), { read, nowMs: NOW, scheduled })
+  const by = Object.fromEntries(rows.map(r => [r.key, r]))
+  assert.equal(by['local|default|d3'].due, false)
+  assert.equal(by['local|default|d3'].dueAt, 0)
+  assert.equal(by['local|work|o1'].status, 'working')
+  assert.equal(by['local|work|o1'].due, false)
+  assert.equal(by['local|work|o2'].status, 'unread')
+  assert.equal(by['local|default|same'].due, true)
+  const shelves = L.groupShelves(rows)
+  assert.ok(shelves.find(s => s.id === 'earlier').rows.some(r => r.id === 'd3'))
+  assert.deepEqual(L.spentScheduled(scheduled, rows).sort(), ['local|default|d3', 'local|work|o1', 'local|work|o2'])
+})
+
+test('workedSince: needs a setAt; activity must pass the grace', () => {
+  assert.equal(L.workedSince({ dueAt: 5 }, NOW), false) // no setAt: leave it alone
+  assert.equal(L.workedSince(null, NOW), false)
+  assert.equal(L.workedSince({ setAt: NOW - 120_000 }, NOW), true)
+  assert.equal(L.workedSince({ setAt: NOW - 30_000 }, NOW), false)
+  assert.equal(L.workedSince({ setAt: NOW - 30_000 }, NOW, 10_000), true)
+  assert.deepEqual(L.spentScheduled({}, [{ key: 'a', lastActive: NOW }]), [])
+})
+
 test('Scheduled shelf: soonest date first, and it sits between Working and Earlier', () => {
   const read = { since: NOW - 60 * 60_000, ids: {} }
   const scheduled = {

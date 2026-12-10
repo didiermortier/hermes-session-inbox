@@ -80,6 +80,8 @@ The header has search, new session and refresh (the refresh icon spins until the
 - The Later sheet has: Later today (18:00, only before 17:00), Tomorrow, This weekend (Saturday 09:00), Next week (Monday 09:00), In a month, and **Pick date and time**. Times are local.
 - A parked session sits under **Scheduled**. When its date comes it moves to **Ready for you** with a bell and "Due ...". The panel checks the clock every 15 seconds.
 - **Back to me now** on a scheduled row makes it due at once. Archiving a parked session drops its date.
+- Work in the session again (a new message more than a minute after you parked it) and its date goes away: no Due tag on a running session, and it does not come back as due when the turn ends. Only opening it does not count.
+- **Clear reminder** on a due row (and in the right-click menu of a due or scheduled row) drops the date by hand. The session is a normal one again.
 - Every Later shows a short message with **Undo**. A single Archive does too.
 
 ## Folders and new sessions
@@ -99,7 +101,7 @@ Every row shows a small folder tag next to the agent. The folder is the session'
 
 Archive is Hermes' own archive. An archived session leaves your Chats list and sits under **Archived** here. Nothing is deleted: messages are kept and **Unarchive** brings it back.
 
-- Click a row to open it. The clicked row also shows labelled, finger-sized buttons under it, on one line across the row: **Archive**, **Later**, **Pin** / **Unpin**. A scheduled row adds **Back to me now** on its own line above them; archived rows show **Unarchive**. Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
+- Click a row to open it. The clicked row also shows labelled, finger-sized buttons under it, on one line across the row: **Archive**, **Later**, **Pin** / **Unpin**. A scheduled row adds **Back to me now** on its own line above them, a due row **Clear reminder**; archived rows show **Unarchive**. Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
 - A single click on Archive works on any session that is not running or waiting for you, even a pinned one or the one that is open. **Archive all** is stricter: it also skips pinned and the open session.
 - **Archive N done** in the Ready for you header and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
 - Archived rows have an **Unarchive** button. Click an archived row to open it.

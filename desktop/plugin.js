@@ -65,6 +65,9 @@ const FILTER_MAX = 38 // biggest cell; wider panels spread the cells apart
 const FILTER_GAP = 2 // least space between cells
 const FILTER_MIN_COLS = 6 // with few agents, still room for a useful folder line
 const SCHEDULED_CAP = 300 // remembered Later dates
+// Activity this long after a session was parked means you picked it up again:
+// its Later date (and the Due tag) goes away. The margin absorbs end-of-turn writes.
+const WORKED_GRACE_MS = 60_000
 const TOAST_MS = 7_000
 const SHELF_BATCH = 25
 const SETTLED_CAP = 500 // remembered settled sessions
@@ -324,8 +327,11 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       let status = deriveStatus(s, liveById.get(s.id), nowMs)
       if (status === 'idle' && key !== focusedKey && isUnread(s, key, read)) status = 'unread'
       // A Later date parks a quiet session. A running or waiting one always
-      // shows as it is; a date that has passed makes the row "due".
-      const dueAt = Number(scheduled[key]?.dueAt) || 0
+      // shows as it is; a date that has passed makes the row "due". Work done
+      // in the session after it was parked cancels the date.
+      const lastActive = toMs(s.last_active || s.started_at)
+      const rec = scheduled[key]
+      const dueAt = rec && !workedSince(rec, lastActive) ? Number(rec.dueAt) || 0 : 0
       if (dueAt > nowMs && status !== 'needs' && status !== 'working') status = 'scheduled'
       const pinned = key in pinOverrides ? pinOverrides[key] : Boolean(s.pinned)
       rows.push({
@@ -338,7 +344,7 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
         folder: folderOf(s),
         title: String(s.title || s.preview || 'Untitled').trim() || 'Untitled',
         preview: String(s.preview || ''),
-        lastActive: toMs(s.last_active || s.started_at),
+        lastActive,
         source: s.source || '',
         status,
         pinned,
@@ -533,6 +539,25 @@ export function removeScheduled(map, keys) {
   return next
 }
 
+/**
+ * Was the session worked on after it was parked? Then its Later date is spent.
+ * A record without `setAt` (never written by this plugin) is left alone.
+ */
+export function workedSince(rec, lastActiveMs, graceMs = WORKED_GRACE_MS) {
+  const setAt = Number(rec?.setAt) || 0
+  return setAt > 0 && Number(lastActiveMs) > setAt + graceMs
+}
+
+/** Keys of Later dates that work in the session has used up. */
+export function spentScheduled(map, rows, graceMs = WORKED_GRACE_MS) {
+  const out = []
+  for (const r of rows || []) {
+    const rec = map[r.key]
+    if (rec && workedSince(rec, r.lastActive, graceMs)) out.push(r.key)
+  }
+  return out
+}
+
 /** Parse stored records; drops junk. Returns a plain map. */
 export function parseScheduled(raw) {
   const out = {}
@@ -675,6 +700,8 @@ export const _internals = {
   parseScheduled,
   scheduledRecord,
   scheduleOptions,
+  workedSince,
+  spentScheduled,
   parseWhen,
   toLocalInput,
   formatWhen,
@@ -1402,10 +1429,11 @@ function HoverButton({ icon, label, onClick }) {
   })
 }
 
-function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen, onPin, onSettle, onUnsettle, onLater, onWake }) {
+function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen, onPin, onSettle, onUnsettle, onLater, onWake, onClearDate }) {
   const [hover, setHover] = useState(false)
   const settledRow = row.settled === true
   const parked = row.status === 'scheduled'
+  const dated = !settledRow && (parked || row.due) // carries a Later date you can clear
   const age = settledRow ? row.settledAt : row.lastActive
   const canLater = !settledRow && row.status !== 'needs' && row.status !== 'working'
   const showHover = hover && !selected && !settledRow && (canLater || canSettleRow)
@@ -1499,6 +1527,7 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
               ? [jsx(Pill, { size: 'lg', span: true, icon: 'discard', label: 'Unarchive', onClick: () => onUnsettle(row) }, 'unarchive')]
               : [
                   parked ? jsx(Pill, { size: 'lg', span: true, icon: 'bell', label: 'Back to me now', active: true, onClick: () => onWake(row) }, 'wake') : null,
+                  row.due ? jsx(Pill, { size: 'lg', span: true, icon: 'bell-slash', label: 'Clear reminder', active: true, onClick: () => onClearDate(row) }, 'clear') : null,
                   jsxs(
                     'div',
                     {
@@ -1535,6 +1564,7 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
               jsx(ContextMenuSeparator, {}, 'sep'),
               canSettleRow ? jsx(ContextMenuItem, { onSelect: () => onSettle([row]), children: 'Archive' }, 'settle') : null,
               parked ? jsx(ContextMenuItem, { onSelect: () => onWake(row), children: 'Back to me now' }, 'wake') : null,
+              dated ? jsx(ContextMenuItem, { onSelect: () => onClearDate(row), children: 'Clear reminder' }, 'clear') : null,
               canLater ? jsx(ContextMenuItem, { onSelect: () => onLater(row), children: parked ? 'Move…' : 'Later…' }, 'later') : null,
               jsx(ContextMenuItem, { onSelect: () => onPin(row), children: row.pinned ? 'Unpin' : 'Pin' }, 'pin')
             ]
@@ -2127,6 +2157,13 @@ function InboxPane({ page = false }) {
     setPinOverrides({})
   }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // You worked in a parked or due session again: its Later date is spent.
+  useEffect(() => {
+    if (!q.data) return
+    const spent = spentScheduled($scheduled.get(), listed)
+    if (spent.length) saveScheduled(removeScheduled($scheduled.get(), spent))
+  }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Keep the read map small once real data is in.
   useEffect(() => {
     if (!q.data || !q.data.every(r => r.ok)) return
@@ -2235,6 +2272,14 @@ function InboxPane({ page = false }) {
     const t = Date.now()
     saveScheduled(addScheduled($scheduled.get(), row, t, t))
     setNow(t)
+  }
+
+  // Clear reminder: drop the date; the session is a normal one again.
+  const unschedule = row => {
+    const prev = $scheduled.get()[row.key]
+    if (!prev) return
+    saveScheduled(removeScheduled($scheduled.get(), [row.key]))
+    showToast('Reminder cleared', () => saveScheduled({ ...$scheduled.get(), [row.key]: prev }))
   }
 
   // Where the in-panel folder browser opens (only used when there is no system picker).
@@ -2436,7 +2481,8 @@ function InboxPane({ page = false }) {
         onSettle: settleRows,
         onUnsettle: unsettle,
         onLater: setLaterRow,
-        onWake: wake
+        onWake: wake,
+        onClearDate: unschedule
       },
       row.key
     )
