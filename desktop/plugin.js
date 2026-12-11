@@ -17,6 +17,9 @@
  *   - host.requestProfile(route, 'session.active_list')
  *                                               live status of sessions this
  *                                               desktop's gateway holds
+ *   - host.requestProfile(route, 'subagent.roster')
+ *                                               subagents and background
+ *                                               processes still running
  * Local state (ctx.storage): read marks for sessions core does not track,
  * the open bottom group, the agent and folder filters, settled records, the
  * Scheduled ("Later") dates, and the folders added from the plus button.
@@ -292,6 +295,47 @@ export function isUnread(s, key, read) {
   return last > Math.max(read.since, mark)
 }
 
+/**
+ * Work still running after the turn ended: `subagent.roster` rows
+ * ({ session_id, subagents, background }) as a Map of stored id ->
+ * { subagents, background }. Only ids with at least one running item.
+ */
+export function liveWorkMap(roster) {
+  const m = new Map()
+  for (const w of Array.isArray(roster) ? roster : []) {
+    const id = typeof w?.session_id === 'string' ? w.session_id : ''
+    if (!id) continue
+    const subagents = Math.max(0, Number(w.subagents) || 0)
+    const background = Math.max(0, Number(w.background) || 0)
+    if (subagents + background === 0) continue
+    const prev = m.get(id) || { subagents: 0, background: 0 }
+    m.set(id, { subagents: prev.subagents + subagents, background: prev.background + background })
+  }
+  return m
+}
+
+/** A stored session's live work, also when the roster names an older segment of the same conversation. */
+export function liveWorkFor(s, workById) {
+  const out = { subagents: 0, background: 0 }
+  if (!workById || !workById.size) return out
+  const ids = new Set([s.id, s._lineage_root_id, ...(Array.isArray(s._lineage_ids) ? s._lineage_ids : [])].filter(Boolean))
+  for (const id of ids) {
+    const w = workById.get(id)
+    if (!w) continue
+    out.subagents += w.subagents
+    out.background += w.background
+  }
+  return out
+}
+
+/** "3 subagents, 1 background" for the row; '' when nothing runs. */
+export function liveWorkText({ subagents = 0, background = 0 } = {}) {
+  const parts = []
+  if (subagents > 0) parts.push(`${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}`)
+  if (background > 0) parts.push(`${background} background`)
+  return parts.join(', ')
+}
+
 /** Whether a stored row belongs in the list at all. */
 export function isListable(s) {
   if (!s || !s.id) return false
@@ -304,8 +348,11 @@ export function isListable(s) {
 
 /**
  * Merge every profile's result into rows.
- * results: [{ ok, profile, route, sessions, live }] where live is the
- *          active_list rows or null when that call failed.
+ * results: [{ ok, profile, route, sessions, live, work }] where live is the
+ *          active_list rows and work the subagent.roster rows (either null
+ *          when that call failed).
+ * A session whose turn ended while its subagents or background processes
+ * still run is "working", not done: the result is not in yet.
  */
 export function buildRows(results, { read, focusedKey = null, pinOverrides = {}, scheduled = {}, nowMs = Date.now() } = {}) {
   const rows = []
@@ -318,6 +365,7 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       const key = l.session_key || l.id
       if (key) liveById.set(key, l.status)
     }
+    const workById = liveWorkMap(r.work)
     for (const s of r.sessions || []) {
       if (!isListable(s)) continue
       const profile = s.profile || r.profile
@@ -325,6 +373,9 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       if (seen.has(key)) continue
       seen.add(key)
       let status = deriveStatus(s, liveById.get(s.id), nowMs)
+      const work = liveWorkFor(s, workById)
+      // The turn ended but its subagents or background jobs still run: not done yet.
+      if (status === 'idle' && work.subagents + work.background > 0) status = 'working'
       if (status === 'idle' && key !== focusedKey && isUnread(s, key, read)) status = 'unread'
       // A Later date parks a quiet session. A running or waiting one always
       // shows as it is; a date that has passed makes the row "due". Work done
@@ -347,6 +398,8 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
         lastActive,
         source: s.source || '',
         status,
+        subagents: work.subagents,
+        background: work.background,
         pinned,
         dueAt,
         due: dueAt > 0 && dueAt <= nowMs
@@ -720,6 +773,10 @@ export const _internals = {
   groupShelves,
   isListable,
   isRunningElsewhere,
+  liveWorkMap,
+  liveWorkFor,
+  liveWorkText,
+  fetchAll,
   isUnread,
   markRowsRead,
   parseReadState,
@@ -770,8 +827,13 @@ async function fetchProfile(route) {
   const liveP = withTimeout(host.requestProfile(route, 'session.active_list', { profile }, LIVE_TIMEOUT_MS), LIVE_TIMEOUT_MS + 1000, 'live')
     .then(res => (Array.isArray(res?.sessions) ? res.sessions : null))
     .catch(() => null)
-  const [list, live] = await Promise.all([listP, liveP])
-  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live }
+  // Subagents and background processes that outlive the turn (older backends
+  // lack the method: no rows, same as before).
+  const workP = withTimeout(host.requestProfile(route, 'subagent.roster', { profile }, LIVE_TIMEOUT_MS), LIVE_TIMEOUT_MS + 1000, 'roster')
+    .then(res => (Array.isArray(res?.sessions) ? res.sessions : null))
+    .catch(() => null)
+  const [list, live, work] = await Promise.all([listP, liveP, workP])
+  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work }
 }
 
 async function fetchAll() {
@@ -1438,6 +1500,7 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
   const canLater = !settledRow && row.status !== 'needs' && row.status !== 'working'
   const showHover = hover && !selected && !settledRow && (canLater || canSettleRow)
   const dateText = row.dueAt && (parked || row.due) ? formatWhen(row.dueAt, now) : ''
+  const workText = !settledRow && row.status === 'working' ? liveWorkText(row) : ''
   const sub = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }
   const body = jsxs('div', {
     role: 'button',
@@ -1508,6 +1571,15 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
                   jsx(FolderMark, { name: folderName(row.folder), path: row.folder }),
                   jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' }, children: folderName(row.folder) })
                 ]
+              })
+            : null,
+          // Why a row whose turn ended is still Working.
+          workText
+            ? jsx('span', {
+                'data-session-inbox-live-work': true,
+                title: workText,
+                style: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: TONE.working },
+                children: workText
               })
             : null,
           jsx('span', {
@@ -2652,7 +2724,11 @@ const REFRESH_EVENTS = [
   'session.started',
   'session.closed',
   'session.updated',
-  'session.reclaimed'
+  'session.reclaimed',
+  // Subagents and background jobs that finish after the turn.
+  'subagent.start',
+  'subagent.complete',
+  'background.complete'
 ]
 
 export default {

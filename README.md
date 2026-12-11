@@ -60,7 +60,7 @@ A project can show its own picture instead of the two coloured letters. Put a fi
 | Group | What lands there |
 |---|---|
 | **Ready for you** | pinned sessions, sessions whose Later date has come (**Due**), sessions with a question or approval waiting (**Needs you**), and finished ones (**Done**). A Done session stays until **you** archive it. Opening it does not move it |
-| **Working** | a turn is running |
+| **Working** | a turn is running, or the turn ended but its subagents or background jobs still run (the result is not in yet) |
 | **Scheduled** | sessions you parked with **Later**, soonest first. Its header shows the next date |
 | **Earlier** | older sessions that finished before the plugin started tracking Done (dimmed, 25 at a time) |
 | **Archived** | sessions you archived from here (25 at a time) |
@@ -68,7 +68,7 @@ A project can show its own picture instead of the two coloured letters. Put a fi
 Empty groups are hidden. Each row has two lines:
 
 1. A small status icon, then the whole width for the title, then the age. The icon is a question mark (needs you), a spinner (working), a clock (scheduled), a bell (due), a check (done: filled while new, hollow once you opened it) or an orange pin (pinned; it takes the place of the check).
-2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name.
+2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name. A working row whose turn ended also says what still runs, e.g. "3 subagents, 1 background".
 
 The header has search, new session and refresh (the refresh icon spins until the list is back). Under it: agent pictures (a small number shows how many wait for you) and folder badges as filters. Click a row to open that session.
 
@@ -129,6 +129,7 @@ Hermes Desktop already has an **Inbox** on the left rail. That one collects **sc
 Status is only shown when Hermes can actually tell. Nothing is guessed.
 
 - **Needs you / Working** come from each profile's live session list (`session.active_list`), which covers sessions this desktop's gateway hosts (chats you run in the app).
+- **Subagents and background jobs** come from `subagent.roster`, the same read Desktop uses for its "Subagents / Background" status. It covers work in this desktop's gateway. Subagents started by T3 Code or a CLI run are not in it, so such a session can show Done while its children still run. A long-running background process (a dev server) keeps its session under Working until it stops. Older Hermes versions without the call behave as before.
 - Sessions run by **other processes** (T3 Code / ACP, CLI, messaging gateways) are not in that live list. For those, "Working" uses the agent's own heartbeat: while a turn runs, the session keeps an activity text and re-stamps it at least once a minute; when the turn ends the text is cleared. So "Working" = not ended, activity text present, stamp younger than 3 minutes. (The backend's `is_active` flag is not used: it only means "active in the last 5 minutes", so a turn that finished a minute ago still looked like it was running.) A turn that is silent for over 3 minutes, or a process that died mid-turn, reads as idle. A pending question in such a session cannot be seen, so it never shows as "Needs you".
 - **Done (unread):** when Hermes tracks read-state for a session, its own unread flag is used. For sessions Hermes never tracked, the plugin keeps its own read marks in plugin storage: activity after you installed the plugin, opened the row, or left the session counts as new.
 - **Archived list:** Hermes does not let plugins list archived sessions, so the plugin remembers what you archived here (title, agent, id; the last 500) in its own storage. Sessions you archive in Hermes directly do not appear under Archived.

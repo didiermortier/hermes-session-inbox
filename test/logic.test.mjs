@@ -900,3 +900,93 @@ test('folderSlots keeps the folders on one line with "+N" in the last cell', () 
   // not measured yet: falls back to 8 badges + "+N"
   assert.equal(L.folderSlots(f(15), 0).shown.length, 8)
 })
+
+test('liveWork helpers: roster rows to counts, lineage ids, row text', () => {
+  const m = L.liveWorkMap([
+    { session_id: 'a', subagents: 3, background: 0 },
+    { session_id: 'a', subagents: 1, background: 1 }, // a second segment of the same read
+    { session_id: 'b', subagents: 0, background: 0 }, // nothing running: left out
+    { session_id: '', subagents: 2 },
+    null
+  ])
+  assert.deepEqual([...m.keys()], ['a'])
+  assert.deepEqual(m.get('a'), { subagents: 4, background: 1 })
+  assert.equal(L.liveWorkMap(null).size, 0)
+  // the roster names the conversation's older segment
+  assert.deepEqual(L.liveWorkFor({ id: 'tip', _lineage_ids: ['a', 'tip'] }, m), { subagents: 4, background: 1 })
+  assert.deepEqual(L.liveWorkFor({ id: 'tip', _lineage_root_id: 'a' }, m), { subagents: 4, background: 1 })
+  assert.deepEqual(L.liveWorkFor({ id: 'x' }, m), { subagents: 0, background: 0 })
+  assert.equal(L.liveWorkText({ subagents: 3, background: 1 }), '3 subagents, 1 background')
+  assert.equal(L.liveWorkText({ subagents: 1 }), '1 subagent')
+  assert.equal(L.liveWorkText({ background: 2 }), '2 background')
+  assert.equal(L.liveWorkText({}), '')
+})
+
+test('buildRows: a finished turn with subagents or background jobs still running stays Working', () => {
+  const read = { since: NOW - 60 * 60_000, ids: {} }
+  const results = [
+    {
+      ok: true,
+      profile: 'default',
+      route: route('default'),
+      sessions: [
+        // turn ended, unread (would be "done"), 3 subagents still running
+        sess('sub', { profile: 'default', source: 'local', last_active: ago(1), last_read_at: ago(5), unread: true }),
+        // turn ended, only a background process left
+        sess('bg', { profile: 'default', last_active: ago(2) }),
+        // waiting on you beats working
+        sess('ask', { profile: 'default', last_active: ago(3) }),
+        // nothing left running: done as before
+        sess('done', { profile: 'default', last_active: ago(4) }),
+        // parked with a Later date, but its subagents still run
+        sess('later', { profile: 'default', last_active: ago(500) })
+      ],
+      live: [{ session_key: 'ask', status: 'waiting' }],
+      work: [
+        { session_id: 'sub', subagents: 3, background: 0, tasks: [] },
+        { session_id: 'bg', subagents: 0, background: 1 },
+        { session_id: 'ask', subagents: 1, background: 0 },
+        { session_id: 'later', subagents: 1, background: 0 }
+      ]
+    }
+  ]
+  const scheduled = { 'local|default|later': { dueAt: NOW + 86400_000, setAt: NOW - 600 * 60_000 } }
+  const by = Object.fromEntries(L.buildRows(results, { read, nowMs: NOW, scheduled }).map(r => [r.id, r]))
+  assert.equal(by.sub.status, 'working')
+  assert.deepEqual([by.sub.subagents, by.sub.background], [3, 0])
+  assert.equal(by.bg.status, 'working')
+  assert.equal(by.ask.status, 'needs')
+  assert.equal(by.done.status, 'unread')
+  assert.equal(by.later.status, 'working')
+  const shelves = L.groupShelves(Object.values(by), { doneSince: NOW - 60 * 60_000 })
+  const ids = id => (shelves.find(s => s.id === id)?.rows || []).map(r => r.id).sort()
+  assert.deepEqual(ids('working'), ['bg', 'later', 'sub'])
+  assert.deepEqual(ids('ready'), ['ask', 'done'])
+  // no roster (older backend or failed call): unchanged behaviour
+  const plain = L.buildRows([{ ...results[0], work: null }], { read, nowMs: NOW })
+  assert.equal(plain.find(r => r.id === 'sub').status, 'unread')
+})
+
+test('fetchAll asks subagent.roster per profile and survives a backend without it', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
+  const calls = []
+  host.profileRoutes = async () => [route('dev'), route('default')]
+  host.listPersistedSessions = async (_r, { profile }) => ({ sessions: [sess(`${profile}-1`, { profile })] })
+  host.requestProfile = async (r, method, params) => {
+    calls.push([r.profile, method, params])
+    if (method === 'subagent.roster' && r.profile === 'default') throw new Error('method not found')
+    if (method === 'subagent.roster') return { sessions: [{ session_id: 'dev-1', subagents: 2, background: 0 }] }
+    return { sessions: [] }
+  }
+  const out = await L.fetchAll()
+  assert.deepEqual(
+    calls.filter(c => c[1] === 'subagent.roster').map(c => [c[0], c[2]]).sort(),
+    [['default', { profile: 'default' }], ['dev', { profile: 'dev' }]]
+  )
+  const dev = out.find(r => r.profile === 'dev')
+  const def = out.find(r => r.profile === 'default')
+  assert.equal(dev.ok, true)
+  assert.deepEqual(dev.work, [{ session_id: 'dev-1', subagents: 2, background: 0 }])
+  assert.equal(def.ok, true)
+  assert.equal(def.work, null)
+})
