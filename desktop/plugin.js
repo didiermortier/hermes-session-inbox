@@ -77,6 +77,10 @@ const SETTLED_CAP = 500 // remembered settled sessions
 // A settled session must be gone from the backend list after this long; if it
 // is still listed, it was un-archived elsewhere and we forget our record.
 const SETTLE_GRACE_MS = 20_000
+// Archived sessions read per profile to notice a reply in one archived from here.
+const ARCHIVED_PEEK = 40
+// A failed auto-unarchive is tried again after this long, not every refetch.
+const REVIVE_RETRY_MS = 120_000
 const ARCHIVE_PARALLEL = 4
 const LIST_TIMEOUT_MS = 10_000
 const LIVE_TIMEOUT_MS = 6_000
@@ -534,6 +538,28 @@ export function pruneSettled(map, listedKeys, dataAtMs, graceMs = SETTLE_GRACE_M
   return gone.length ? removeSettled(map, gone) : map
 }
 
+/**
+ * Sessions archived from here that you worked in again: activity more than
+ * `graceMs` after the archive. Hermes keeps a manual archive archived even
+ * when you reply, so the plugin brings these back itself.
+ * results: fetchAll() output; each `archived` is that profile's recently
+ * active archived rows (or null). Returns the matching settled records.
+ */
+export function revivedSettled(map, results, graceMs = WORKED_GRACE_MS) {
+  const out = []
+  for (const r of results || []) {
+    if (!r || !r.ok || !Array.isArray(r.archived)) continue
+    const connectionId = r.route?.connectionId || 'local'
+    for (const s of r.archived) {
+      if (!s || !s.id) continue
+      const rec = map[rowKey(connectionId, s.profile || r.profile, s.id)]
+      if (!rec || !Number.isFinite(rec.settledAt)) continue
+      if (toMs(s.last_active || s.started_at) > rec.settledAt + graceMs) out.push(rec)
+    }
+  }
+  return out
+}
+
 /** Settled records as list rows, most recently settled first. */
 export function settledRows(map) {
   return Object.values(map)
@@ -782,6 +808,7 @@ export const _internals = {
   parseReadState,
   pruneReadState,
   pruneSettled,
+  revivedSettled,
   removeSettled,
   settledRecord,
   settledRows,
@@ -832,8 +859,35 @@ async function fetchProfile(route) {
   const workP = withTimeout(host.requestProfile(route, 'subagent.roster', { profile }, LIVE_TIMEOUT_MS), LIVE_TIMEOUT_MS + 1000, 'roster')
     .then(res => (Array.isArray(res?.sessions) ? res.sessions : null))
     .catch(() => null)
-  const [list, live, work] = await Promise.all([listP, liveP, workP])
-  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work }
+  const [list, live, work, archived] = await Promise.all([listP, liveP, workP, recentArchived(route)])
+  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work, archived }
+}
+
+/**
+ * The most recently active archived sessions of one profile, or null. Only
+ * used to notice a reply in a session archived from here (see revivedSettled).
+ * The SDK list leaves archived rows out, so this goes through the REST door.
+ */
+async function recentArchived(route) {
+  const api = restDoor()
+  if (!api) return null
+  const profile = route.targetProfile || route.profile
+  const query = new URLSearchParams({ limit: String(ARCHIVED_PEEK), offset: '0', min_messages: '1', archived: 'only', order: 'recent', profile })
+  try {
+    const res = await withTimeout(
+      api({
+        ...(route.connectionId ? { connectionId: route.connectionId } : {}),
+        ...(route.mode === 'remote' ? { passive: true } : {}),
+        path: `/api/profiles/sessions?${query.toString()}`,
+        timeoutMs: LIST_TIMEOUT_MS
+      }),
+      LIST_TIMEOUT_MS + 1000,
+      'archived'
+    )
+    return Array.isArray(res?.sessions) ? res.sessions.filter(s => s && s.archived) : null
+  } catch {
+    return null
+  }
 }
 
 async function fetchAll() {
@@ -1137,6 +1191,8 @@ const $read = atom(freshReadState(Date.now()))
 const $prefs = atom({ dockOpen: null, agents: [], folders: [] })
 const $folders = atom({}) // { [path]: { path, addedAt, usedAt?, lastAgent? } } folders added or used from here
 const $settled = atom({}) // { [rowKey]: record } sessions settled (archived) from here
+// rowKey -> when an auto-unarchive (you replied in an archived session) was last tried
+const REVIVE_TRIED = new Map()
 const $scheduled = atom({}) // { [rowKey]: record } sessions parked with a Later date
 const $icons = atom({}) // { [folderPath]: { url, at } } folder pictures; url '' = none found
 const $doneSince = atom(0) // finished after this moment = Done until settled
@@ -2220,6 +2276,26 @@ function InboxPane({ page = false }) {
     if (!q.data) return
     const next = pruneSettled($settled.get(), new Set(listed.map(r => r.key)), q.dataUpdatedAt)
     if (next !== $settled.get()) saveSettled(next)
+  }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // You replied in a session archived from here: Hermes keeps it archived, so
+  // un-archive it (same call as the Unarchive button) and it shows as it is.
+  useEffect(() => {
+    if (!q.data) return
+    const t = Date.now()
+    const due = revivedSettled($settled.get(), q.data).filter(rec => !(t - (REVIVE_TRIED.get(rec.key) || 0) < REVIVE_RETRY_MS))
+    if (!due.length) return
+    for (const rec of due) REVIVE_TRIED.set(rec.key, t)
+    void archiveRows(due, false).then(({ done, failed }) => {
+      const vanished = failed.filter(f => /not found/i.test(f.error)).map(f => f.row.key)
+      const back = done.map(r => r.key)
+      if (back.length || vanished.length) saveSettled(removeSettled($settled.get(), [...back, ...vanished]))
+      for (const k of [...back, ...vanished]) REVIVE_TRIED.delete(k)
+      if (back.length) {
+        showToast(back.length === 1 ? 'You replied: back from Archived' : `You replied: ${back.length} back from Archived`)
+        q.refetch()
+      }
+    })
   }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Server state caught up with a local pin toggle: drop the override.

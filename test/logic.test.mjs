@@ -990,3 +990,62 @@ test('fetchAll asks subagent.roster per profile and survives a backend without i
   assert.equal(def.ok, true)
   assert.equal(def.work, null)
 })
+
+test('revivedSettled: a reply after you archived from here brings the session back', () => {
+  const at = NOW - 60 * 60_000 // archived an hour ago
+  const map = {
+    'local|dev|replied': { key: 'local|dev|replied', id: 'replied', profile: 'dev', connectionId: 'local', settledAt: at },
+    'local|dev|quiet': { key: 'local|dev|quiet', id: 'quiet', profile: 'dev', connectionId: 'local', settledAt: at },
+    'local|dev|tail': { key: 'local|dev|tail', id: 'tail', profile: 'dev', connectionId: 'local', settledAt: at },
+    'local|ops|replied': { key: 'local|ops|replied', id: 'replied', profile: 'ops', connectionId: 'local', settledAt: at }
+  }
+  const results = [
+    {
+      ok: true,
+      profile: 'dev',
+      route: route('dev'),
+      archived: [
+        sess('replied', { profile: 'dev', archived: true, last_active: ago(5) }), // reply 55 min after the archive
+        sess('quiet', { profile: 'dev', archived: true, last_active: ago(61) }), // last activity before the archive
+        sess('tail', { profile: 'dev', archived: true, last_active: sec(at + 30_000) }), // end-of-turn write inside the grace
+        sess('elsewhere', { profile: 'dev', archived: true, last_active: ago(1) }) // archived in Hermes, not from here
+      ]
+    },
+    { ok: true, profile: 'ops', route: route('ops'), archived: null },
+    { ok: false, profile: 'researcher', route: route('researcher') }
+  ]
+  assert.deepEqual(L.revivedSettled(map, results).map(r => r.key), ['local|dev|replied'])
+  assert.deepEqual(L.revivedSettled({}, results), [])
+  assert.deepEqual(L.revivedSettled(map, null), [])
+})
+
+test('fetchAll peeks at recently active archived sessions through the REST door', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
+  const paths = []
+  host.profileRoutes = async () => [route('dev')]
+  host.listPersistedSessions = async () => ({ sessions: [] })
+  host.requestProfile = async () => ({ sessions: [] })
+  globalThis.window = {
+    hermesDesktop: {
+      api: async req => {
+        paths.push(req.path)
+        return { sessions: [sess('a1', { profile: 'dev', archived: true }), sess('pinned-live', { profile: 'dev', pinned: true })] }
+      }
+    }
+  }
+  const [dev] = await L.fetchAll()
+  assert.equal(paths.length, 1)
+  const u = new URL(paths[0], 'http://x')
+  assert.equal(u.pathname, '/api/profiles/sessions')
+  assert.equal(u.searchParams.get('archived'), 'only')
+  assert.equal(u.searchParams.get('order'), 'recent')
+  assert.equal(u.searchParams.get('profile'), 'dev')
+  // pinned live rows the backend back-fills are not archived: left out
+  assert.deepEqual(dev.archived.map(s => s.id), ['a1'])
+  // no REST door (or it fails): null, the rest still loads
+  globalThis.window = {}
+  const [dev2] = await L.fetchAll()
+  assert.equal(dev2.ok, true)
+  assert.equal(dev2.archived, null)
+  delete globalThis.window
+})

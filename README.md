@@ -107,6 +107,7 @@ Archive is Hermes' own archive. An archived session leaves your Chats list and s
 - Archived rows have an **Unarchive** button. Click an archived row to open it.
 - Archive is not offered for sessions that are working or waiting for you.
 - If you unarchive a session in Hermes yourself, the plugin notices after about 20 seconds and drops its record.
+- **Reply in an archived session and it comes back.** Hermes keeps a session you archived archived, even when you write in it again. For sessions archived from here, the plugin looks at the recently active archived sessions (the 40 newest per agent, `GET /api/profiles/sessions?archived=only`). Activity more than a minute after you archived it un-archives it (the same call as **Unarchive**), with a short "back from Archived" message, and it lands under Working or Ready for you like any other session. Sessions archived in Hermes itself are left alone.
 - How it archives: the same two calls Desktop's own sidebar makes over REST (read the session's revision, then PATCH `archived`). The `session.archive` RPC does not work from a plugin: Desktop only allows it for sessions this window has open.
 
 The plugin writes only these to Hermes: pin/unpin (Hermes' own pins), archive/unarchive (Desktop's REST session PATCH) and creating a new session (`session.create`). Nothing else.
@@ -144,7 +145,7 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 Everything the plugin does, so you can judge it before you install:
 
 - **Reads** your session list (titles, previews, times, status) for every profile, through the Desktop plugin SDK. It reads nothing else about a session.
-- **Writes to Hermes:** pin and unpin, archive and unarchive (a `PATCH` on the stored session, through the Desktop REST door), and start a new session.
+- **Writes to Hermes:** pin and unpin, archive and unarchive (a `PATCH` on the stored session, through the Desktop REST door; also when you reply in a session archived from here), and start a new session.
 - **Reads files:** only the `folder-icon.*` picture in a project folder or its two parents, and the folder names it lists to offer a folder for a new session (`/api/fs/list`, `/api/fs/read-data-url`). Nothing is written to your folders.
 - **Stores locally** (plugin storage): which sessions you marked read, pinned, archived or parked with Later, and cached folder pictures.
 - **No network** to any third party, no telemetry, no credentials, no shell commands, no background process, and no self-updater. Updates come only through `hermes plugins update`.
