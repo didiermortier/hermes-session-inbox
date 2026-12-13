@@ -1,7 +1,7 @@
 /**
  * Session Inbox - one flat list of sessions from every Hermes profile.
  *
- * A Hermes Desktop plugin (writes only pin, archive and new session). It lists every profile's sessions as one
+ * A Hermes Desktop plugin (writes only pin and new session to Hermes). It lists every profile's sessions as one
  * list. What needs you sits on top ("Ready for you": needs you, done, due,
  * pinned); Working, Scheduled, Earlier and Archived are pinned to the bottom
  * of the panel. Two ways in:
@@ -21,10 +21,13 @@
  *                                               subagents and background
  *                                               processes still running
  * Local state (ctx.storage): read marks for sessions core does not track,
- * the open bottom group, the agent and folder filters, settled records, the
+ * the open bottom group, the agent and folder filters, the Archived marks, the
  * Scheduled ("Later") dates, and the folders added from the plus button.
+ * Archive is a mark in plugin storage only: the session is not changed in
+ * Hermes (the SDK has no archive call for stored sessions yet).
  * New session (plus button): host.requestProfile(route, 'session.create', { cwd,
  * cwd_explicit }) then host.openSession; ctx.files.requestFolder() for the picker.
+ * Folder pictures: ctx.files.list / readDataUrl inside folders the user granted.
  *
  * MIT licence. Ideas (not code) from V1rgul/hermes-plugin-t3sidebar.
  */
@@ -73,15 +76,10 @@ const SCHEDULED_CAP = 300 // remembered Later dates
 const WORKED_GRACE_MS = 60_000
 const TOAST_MS = 7_000
 const SHELF_BATCH = 25
-const SETTLED_CAP = 500 // remembered settled sessions
-// A settled session must be gone from the backend list after this long; if it
-// is still listed, it was un-archived elsewhere and we forget our record.
-const SETTLE_GRACE_MS = 20_000
-// Archived sessions read per profile to notice a reply in one archived from here.
-const ARCHIVED_PEEK = 40
-// A failed auto-unarchive is tried again after this long, not every refetch.
-const REVIVE_RETRY_MS = 120_000
-const ARCHIVE_PARALLEL = 4
+const SETTLED_CAP = 500 // remembered archived sessions
+// Unarchiving a session an older version archived in Hermes: tries after opening it.
+const UNARCHIVE_TRIES = 4
+const UNARCHIVE_WAIT_MS = 750
 const LIST_TIMEOUT_MS = 10_000
 const LIVE_TIMEOUT_MS = 6_000
 // A turn running in another process (T3 Code / ACP, Kanban worker, CLI) keeps
@@ -358,7 +356,7 @@ export function isListable(s) {
  * A session whose turn ended while its subagents or background processes
  * still run is "working", not done: the result is not in yet.
  */
-export function buildRows(results, { read, focusedKey = null, pinOverrides = {}, scheduled = {}, nowMs = Date.now() } = {}) {
+export function buildRows(results, { read, focusedKey = null, pinOverrides = {}, scheduled = {}, settled = {}, nowMs = Date.now() } = {}) {
   const rows = []
   const seen = new Set()
   for (const r of results) {
@@ -376,6 +374,9 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       const key = rowKey(connectionId, profile, s.id)
       if (seen.has(key)) continue
       seen.add(key)
+      // Archived here: it sits under Archived until you work in it again.
+      const lastActive = toMs(s.last_active || s.started_at)
+      if (isArchivedHere(settled[key], lastActive)) continue
       let status = deriveStatus(s, liveById.get(s.id), nowMs)
       const work = liveWorkFor(s, workById)
       // The turn ended but its subagents or background jobs still run: not done yet.
@@ -384,7 +385,6 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       // A Later date parks a quiet session. A running or waiting one always
       // shows as it is; a date that has passed makes the row "due". Work done
       // in the session after it was parked cancels the date.
-      const lastActive = toMs(s.last_active || s.started_at)
       const rec = scheduled[key]
       const dueAt = rec && !workedSince(rec, lastActive) ? Number(rec.dueAt) || 0 : 0
       if (dueAt > nowMs && status !== 'needs' && status !== 'working') status = 'scheduled'
@@ -465,7 +465,7 @@ export function rowIconKind(r, doneSince = Infinity) {
  *   scheduled - parked until a Later date in the future, soonest first
  *   earlier   - older idle sessions, not yet archived
  *   settled   - sessions you archived from here (`settled` rows come from
- *               plugin storage, the backend list no longer returns them)
+ *               plugin storage; Hermes itself is not changed)
  */
 export function groupShelves(rows, { doneSince = Infinity, settled = [] } = {}) {
   const by = { ready: [], working: [], scheduled: [], earlier: [], settled }
@@ -495,8 +495,9 @@ export function canSettle(row, { bulk = false, focusedKey = null } = {}) {
 }
 
 // ---- Settled records (plugin storage) --------------------------------------
-// Archived sessions are not in the backend's list, so what we need to show and
-// un-settle them is kept here: { [rowKey]: record }.
+// Archive is a mark kept here: { [rowKey]: record }. The session is not changed
+// in Hermes. Records without `local` come from versions before 1.0.8, which
+// archived the session in Hermes too; those are not in the backend list.
 
 export function settledRecord(row, nowMs) {
   return {
@@ -508,7 +509,8 @@ export function settledRecord(row, nowMs) {
     folder: row.folder || '',
     title: row.title,
     lastActive: row.lastActive,
-    settledAt: nowMs
+    settledAt: nowMs,
+    local: true
   }
 }
 
@@ -528,43 +530,37 @@ export function removeSettled(map, keys) {
 }
 
 /**
- * Forget records the backend still lists once the archive had time to land
- * (someone un-archived it in Hermes). Returns the same object if unchanged.
+ * Does this record keep a listed session under Archived? Only a mark made
+ * here (`local`), and only until the session is worked in again: activity
+ * more than `graceMs` after the archive brings it back.
  */
-export function pruneSettled(map, listedKeys, dataAtMs, graceMs = SETTLE_GRACE_MS) {
-  const gone = Object.values(map)
-    .filter(r => listedKeys.has(r.key) && dataAtMs - r.settledAt > graceMs)
-    .map(r => r.key)
-  return gone.length ? removeSettled(map, gone) : map
+export function isArchivedHere(rec, lastActiveMs, graceMs = WORKED_GRACE_MS) {
+  if (!rec || !rec.local) return false
+  return !workedSince({ setAt: rec.settledAt }, lastActiveMs, graceMs)
 }
 
 /**
- * Sessions archived from here that you worked in again: activity more than
- * `graceMs` after the archive. Hermes keeps a manual archive archived even
- * when you reply, so the plugin brings these back itself.
- * results: fetchAll() output; each `archived` is that profile's recently
- * active archived rows (or null). Returns the matching settled records.
+ * Records whose session is back in the live list: you worked in it after
+ * archiving it here (`revived`), or a session an older version archived in
+ * Hermes was un-archived there (`cleared`). Both records are spent.
  */
-export function revivedSettled(map, results, graceMs = WORKED_GRACE_MS) {
-  const out = []
-  for (const r of results || []) {
-    if (!r || !r.ok || !Array.isArray(r.archived)) continue
-    const connectionId = r.route?.connectionId || 'local'
-    for (const s of r.archived) {
-      if (!s || !s.id) continue
-      const rec = map[rowKey(connectionId, s.profile || r.profile, s.id)]
-      if (!rec || !Number.isFinite(rec.settledAt)) continue
-      if (toMs(s.last_active || s.started_at) > rec.settledAt + graceMs) out.push(rec)
-    }
+export function settledBack(map, rows) {
+  const revived = []
+  const cleared = []
+  for (const r of rows || []) {
+    const rec = map[r.key]
+    if (!rec) continue
+    if (rec.local) revived.push(r.key)
+    else cleared.push(r.key)
   }
-  return out
+  return { revived, cleared }
 }
 
 /** Settled records as list rows, most recently settled first. */
-export function settledRows(map) {
+export function settledRows(map, skip = null) {
   return Object.values(map)
     // Records saved before Kanban runs were hidden: never show them again.
-    .filter(r => !isInternalFolder(r.folder))
+    .filter(r => !isInternalFolder(r.folder) && !(skip && skip.has(r.key)))
     .sort((a, b) => b.settledAt - a.settledAt)
     .map(r => ({
       key: r.key,
@@ -581,7 +577,8 @@ export function settledRows(map) {
       source: '',
       status: 'settled',
       pinned: false,
-      settled: true
+      settled: true,
+      local: Boolean(r.local)
     }))
 }
 
@@ -792,6 +789,7 @@ export const _internals = {
   iconFresh,
   trimIcons,
   parseIcons,
+  grantFor,
   resolveFolderIcon,
   isDoneRow,
   rowIconKind,
@@ -807,16 +805,13 @@ export const _internals = {
   markRowsRead,
   parseReadState,
   pruneReadState,
-  pruneSettled,
-  revivedSettled,
+  isArchivedHere,
+  settledBack,
   removeSettled,
   settledRecord,
   settledRows,
-  archiveRows,
-  patchStoredSession,
-  listFolders,
+  unarchiveInHermes,
   parentFolder,
-  browseStart,
   startSession,
   normPath,
   folderOf,
@@ -859,35 +854,8 @@ async function fetchProfile(route) {
   const workP = withTimeout(host.requestProfile(route, 'subagent.roster', { profile }, LIVE_TIMEOUT_MS), LIVE_TIMEOUT_MS + 1000, 'roster')
     .then(res => (Array.isArray(res?.sessions) ? res.sessions : null))
     .catch(() => null)
-  const [list, live, work, archived] = await Promise.all([listP, liveP, workP, recentArchived(route)])
-  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work, archived }
-}
-
-/**
- * The most recently active archived sessions of one profile, or null. Only
- * used to notice a reply in a session archived from here (see revivedSettled).
- * The SDK list leaves archived rows out, so this goes through the REST door.
- */
-async function recentArchived(route) {
-  const api = restDoor()
-  if (!api) return null
-  const profile = route.targetProfile || route.profile
-  const query = new URLSearchParams({ limit: String(ARCHIVED_PEEK), offset: '0', min_messages: '1', archived: 'only', order: 'recent', profile })
-  try {
-    const res = await withTimeout(
-      api({
-        ...(route.connectionId ? { connectionId: route.connectionId } : {}),
-        ...(route.mode === 'remote' ? { passive: true } : {}),
-        path: `/api/profiles/sessions?${query.toString()}`,
-        timeoutMs: LIST_TIMEOUT_MS
-      }),
-      LIST_TIMEOUT_MS + 1000,
-      'archived'
-    )
-    return Array.isArray(res?.sessions) ? res.sessions.filter(s => s && s.archived) : null
-  } catch {
-    return null
-  }
+  const [list, live, work] = await Promise.all([listP, liveP, workP])
+  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work }
 }
 
 async function fetchAll() {
@@ -898,63 +866,6 @@ async function fetchAll() {
   )
 }
 
-/**
- * Change one stored session's sidebar flags (archived) the way Desktop's own
- * sidebar does: read the session's revision (`mutation-snapshot`), then PATCH
- * it with that fence. The `session.archive` RPC cannot be used from a plugin:
- * Desktop wraps it in a fenced `session.mutate` that only works for sessions
- * this window has opened ("Session revision unavailable").
- */
-export async function patchStoredSession(route, id, payload) {
-  const api = typeof window !== 'undefined' ? window.hermesDesktop?.api : null
-  if (typeof api !== 'function') throw new Error('Desktop REST door unavailable')
-  const profile = route.targetProfile || route.profile
-  const scope = route.connectionId ? { connectionId: route.connectionId } : {}
-  const path = `/api/sessions/${encodeURIComponent(id)}`
-  const snap = await api({ ...scope, path: `${path}/mutation-snapshot?profile=${encodeURIComponent(profile)}`, timeoutMs: 15_000 })
-  if (snap && snap.exists === false) throw new Error('Session not found')
-  const rev = snap?.runtime_revision
-  if (!Number.isSafeInteger(rev) || rev < 0) throw new Error('Session revision unavailable; refresh and try again')
-  const identity = {
-    request_id: makeRequestId(),
-    expected_revision: rev,
-    ...(Number.isSafeInteger(snap.runtime_generation) ? { expected_generation: snap.runtime_generation } : {})
-  }
-  return api({ ...scope, path, method: 'PATCH', body: { ...payload, ...identity, profile }, timeoutMs: 20_000 })
-}
-
-/** The backend REST door (same one Desktop's own pickers use), or null. */
-function restDoor() {
-  const api = typeof window !== 'undefined' ? window.hermesDesktop?.api : null
-  return typeof api === 'function' ? api : null
-}
-
-/**
- * List the sub-folders of `path` on the machine that runs the agent
- * (GET /api/fs/list). Hidden folders are left out. Never throws.
- * Returns { path, dirs: [{ name, path }], error? }.
- */
-export async function listFolders(route, path) {
-  const api = restDoor()
-  if (!api) return { path, dirs: [], error: 'Folder browsing is not available here' }
-  const profile = route?.targetProfile || route?.profile
-  const scope = route?.connectionId ? { connectionId: route.connectionId } : {}
-  try {
-    const res = await api({
-      ...scope,
-      path: `/api/fs/list?path=${encodeURIComponent(path)}${profile ? `&profile=${encodeURIComponent(profile)}` : ''}`,
-      timeoutMs: 15_000
-    })
-    if (res?.error) return { path, dirs: [], error: errText(res.error) }
-    const dirs = (res?.entries || [])
-      .filter(e => e && e.isDirectory && typeof e.name === 'string' && !e.name.startsWith('.'))
-      .map(e => ({ name: e.name, path: String(e.path || '') }))
-    return { path, dirs }
-  } catch (e) {
-    return { path, dirs: [], error: errText(e) }
-  }
-}
-
 /** The folder one level up ("/" stays "/"). */
 export function parentFolder(path) {
   const p = String(path || '').replace(/\/+$/, '')
@@ -962,36 +873,6 @@ export function parentFolder(path) {
   const i = p.lastIndexOf('/')
   return i <= 0 ? '/' : p.slice(0, i)
 }
-
-/** Where the folder browser opens: next to the newest known folder, else the agent's own cwd. */
-export async function browseStart(route, knownFolders) {
-  const first = (knownFolders || []).find(f => f && f.path)
-  if (first) return parentFolder(first.path)
-  const api = restDoor()
-  const profile = route?.targetProfile || route?.profile
-  try {
-    const res = await api?.({
-      ...(route?.connectionId ? { connectionId: route.connectionId } : {}),
-      path: `/api/fs/default-cwd${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`,
-      timeoutMs: 10_000
-    })
-    if (res?.cwd) return String(res.cwd)
-  } catch {
-    /* fall through */
-  }
-  return '/'
-}
-
-function makeRequestId() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`
-}
-
-// ---- Folder icons -------------------------------------------------------------
-// A project can carry its own picture: a file named folder-icon.png (or .svg,
-// .webp, .jpg, .jpeg, .gif) in the project folder. The plugin reads it through
-// the same REST door as the folder browser and shows it instead of the
-// coloured letters. No file: the letters stay. Agent folders never get one.
 
 const ICON_EXT = ['png', 'svg', 'webp', 'jpg', 'jpeg', 'gif']
 const ICON_LEVELS_UP = 2 // also look in the parent folders: a worktree or a sub-repo shows its project's icon
@@ -1088,23 +969,41 @@ async function shrinkImage(dataUrl) {
 }
 
 /**
- * Find the picture for a project folder through the REST door.
- * Returns a data URL, or '' when there is none (or anything fails). Never throws.
- * `api` is the door (tests pass a fake one).
+ * The granted folder that holds `path` (the nearest one), or null.
+ * grants: ctx.files.folders() rows, [{ id, path }].
  */
-export async function resolveFolderIcon(route, path, api = restDoor()) {
-  if (!api) return ''
-  const profile = route?.targetProfile || route?.profile
-  const scope = route?.connectionId ? { connectionId: route.connectionId } : {}
-  const q = p => `path=${encodeURIComponent(p)}${profile ? `&profile=${encodeURIComponent(profile)}` : ''}`
+export function grantFor(grants, path) {
+  const p = normPath(path)
+  if (!p) return null
+  let best = null
+  for (const g of grants || []) {
+    const root = normPath(g && g.path)
+    if (!root || !g.id) continue
+    const inside = p === root || p.startsWith(root === '/' ? '/' : `${root}/`)
+    if (inside && (!best || root.length > normPath(best.path).length)) best = g
+  }
+  return best
+}
+
+/**
+ * Find the picture for a project folder through ctx.files, inside the folders
+ * the user granted. Returns a data URL, or '' when there is none (or anything
+ * fails). Never throws. `files` is ctx.files; `grants` its folders().
+ */
+export async function resolveFolderIcon(path, files, grants) {
+  if (!files?.list || !files?.readDataUrl) return ''
   for (const dir of iconSearchPaths(path)) {
+    const grant = grantFor(grants, dir)
+    if (!grant) continue
+    const root = normPath(grant.path)
+    const rel = dir === root ? '' : dir.slice(root === '/' ? 1 : root.length + 1)
     try {
-      const listing = await api({ ...scope, path: `/api/fs/list?${q(dir)}`, timeoutMs: 15_000 })
-      if (listing?.error) continue
-      const name = pickIconFile(listing?.entries)
+      const listing = await files.list(grant.id, rel)
+      if (!listing?.ok) continue
+      const name = pickIconFile(listing.entries)
       if (!name) continue
-      const file = await api({ ...scope, path: `/api/fs/read-data-url?${q(`${dir.replace(/[\\/]+$/, '')}/${name}`)}`, timeoutMs: 20_000 })
-      const url = typeof file?.dataUrl === 'string' ? file.dataUrl : ''
+      const file = await files.readDataUrl(grant.id, rel ? `${rel}/${name}` : name)
+      const url = file?.ok && typeof file.url === 'string' ? file.url : ''
       if (!/^data:image\//i.test(url)) continue
       const small = await shrinkImage(url)
       if (small.length <= ICON_MAX_CHARS) return small
@@ -1115,38 +1014,44 @@ export async function resolveFolderIcon(route, path, api = restDoor()) {
   return ''
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
 /**
- * Archive (or un-archive) sessions in Hermes, a few at a time. Rows need
- * { id, profile, connectionId } and may carry their `route`.
- * Returns { done: rows, failed: [{ row, error }] }; never throws.
+ * Un-archive in Hermes a session that a version before 1.0.8 archived there.
+ * Uses Hermes' own `session.archive` call. Desktop only accepts it for a
+ * session this window has open, so when the first try fails the session is
+ * opened and the call tried again. Returns 'done', 'gone' (no such session)
+ * or an error text. Never throws. `wait` is for tests.
  */
-export async function archiveRows(rows, archived) {
-  const done = []
-  const failed = []
-  let routes = []
+export async function unarchiveInHermes(rec, { tries = UNARCHIVE_TRIES, wait = UNARCHIVE_WAIT_MS } = {}) {
+  let route = null
   try {
-    routes = await host.profileRoutes()
+    route = await routeFor(rec)
   } catch (e) {
-    return { done, failed: rows.map(row => ({ row, error: errText(e) })) }
+    return errText(e)
   }
-  const queue = [...rows]
-  const worker = async () => {
-    while (queue.length) {
-      const row = queue.shift()
-      const route =
-        row.route ||
-        routes.find(r => (r.connectionId || 'local') === (row.connectionId || 'local') && r.profile === row.profile)
+  if (!route) return 'no route to that agent'
+  const profile = route.targetProfile || rec.profile
+  const call = () => host.requestProfile(route, 'session.archive', { session_id: rec.id, archived: false, profile }, 15_000)
+  let last = ''
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      await call()
+      return 'done'
+    } catch (e) {
+      last = errText(e)
+      if (/not found/i.test(last)) return 'gone'
+    }
+    if (i === 0) {
       try {
-        if (!route) throw new Error('no route to that agent')
-        await patchStoredSession(route, row.id, archived ? { archived: true, pinned: false } : { archived: false })
-        done.push(row)
+        await host.openSession(rec.id, { profile, route })
       } catch (e) {
-        failed.push({ row, error: errText(e) })
+        return errText(e)
       }
     }
+    await sleep(wait)
   }
-  await Promise.all(Array.from({ length: Math.min(ARCHIVE_PARALLEL, queue.length) }, worker))
-  return { done, failed }
+  return last || 'could not unarchive'
 }
 
 /** The backend route for a row (stored settled records have none). */
@@ -1190,11 +1095,10 @@ const $refresh = atom(0) // bumped by gateway events, debounced
 const $read = atom(freshReadState(Date.now()))
 const $prefs = atom({ dockOpen: null, agents: [], folders: [] })
 const $folders = atom({}) // { [path]: { path, addedAt, usedAt?, lastAgent? } } folders added or used from here
-const $settled = atom({}) // { [rowKey]: record } sessions settled (archived) from here
-// rowKey -> when an auto-unarchive (you replied in an archived session) was last tried
-const REVIVE_TRIED = new Map()
+const $settled = atom({}) // { [rowKey]: record } sessions archived from here
 const $scheduled = atom({}) // { [rowKey]: record } sessions parked with a Later date
 const $icons = atom({}) // { [folderPath]: { url, at } } folder pictures; url '' = none found
+const $grants = atom([]) // ctx.files.folders(): folders the user lets the plugin read
 const $doneSince = atom(0) // finished after this moment = Done until settled
 
 function loadState(ctx) {
@@ -1232,14 +1136,31 @@ function saveIcons(next) {
 
 let iconsBusy = false
 
+/** Read the folder grants again (after a pick, or at start). */
+async function loadGrants() {
+  try {
+    const raw = (await CTX?.files?.folders?.()) || []
+    const list = Array.isArray(raw) ? raw.filter(g => g && g.id && g.path) : []
+    const same = list.length === $grants.get().length && list.every((g, i) => g.id === $grants.get()[i].id && g.path === $grants.get()[i].path)
+    if (!same) $grants.set(list)
+  } catch {
+    if ($grants.get().length) $grants.set([])
+  }
+  return $grants.get()
+}
+
 /**
- * Look up the picture of each folder that has no fresh answer. `jobs`:
- * [{ path, route }]. One pass at a time; a few folders in parallel.
+ * Look up the picture of each folder that has no fresh answer. `paths`:
+ * folder paths. Only folders inside a granted folder can have one.
+ * One pass at a time; a few folders in parallel.
  */
-async function ensureIcons(jobs, nowMs = Date.now()) {
+async function ensureIcons(paths, nowMs = Date.now()) {
   if (iconsBusy) return
+  const files = CTX?.files
+  const grants = $grants.get()
+  if (!files || !grants.length) return
   const have = $icons.get()
-  const todo = jobs.filter(j => iconSearchPaths(j.path).length && !iconFresh(have[j.path], nowMs))
+  const todo = paths.filter(p => iconSearchPaths(p).some(d => grantFor(grants, d)) && !iconFresh(have[p], nowMs))
   if (!todo.length) return
   iconsBusy = true
   try {
@@ -1247,8 +1168,8 @@ async function ensureIcons(jobs, nowMs = Date.now()) {
     const queue = [...todo]
     const worker = async () => {
       while (queue.length) {
-        const j = queue.shift()
-        found[j.path] = { url: await resolveFolderIcon(j.route, j.path), at: Date.now() }
+        const p = queue.shift()
+        found[p] = { url: await resolveFolderIcon(p, files, grants), at: Date.now() }
       }
     }
     await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker))
@@ -2015,59 +1936,15 @@ function PickRow({ left, title, hint, onClick, right, disabled }) {
   })
 }
 
-/** In-panel folder browser, for builds without the system folder picker (the web app). */
-function FolderBrowser({ route, startPath, onPick, onCancel }) {
-  const [path, setPath] = useState(startPath)
-  const [state, setState] = useState({ loading: true, dirs: [], error: null })
-  useEffect(() => {
-    let live = true
-    setState(s => ({ ...s, loading: true, error: null }))
-    listFolders(route, path).then(r => {
-      if (live) setState({ loading: false, dirs: r.dirs, error: r.error || null })
-    })
-    return () => {
-      live = false
-    }
-  }, [path, route])
-  const link = (label, icon, onClick, key) =>
-    jsx(PickRow, { left: jsx(Codicon, { name: icon, size: 14 }), title: label, onClick }, key)
-  return jsxs('div', {
-    'data-session-inbox-browser': true,
-    children: [
-      jsx('div', {
-        title: path,
-        style: { padding: '0 10px 4px', fontSize: 11, color: 'var(--ui-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        children: folderDisplay(path)
-      }),
-      jsxs('div', {
-        style: { display: 'flex', gap: 6, padding: '0 10px 6px' },
-        children: [
-          jsx(Pill, { icon: 'check', label: 'Use this folder', active: true, onClick: () => onPick(path) }, 'use'),
-          jsx(Pill, { icon: 'arrow-up', label: 'Up', onClick: () => setPath(parentFolder(path)) }, 'up')
-        ]
-      }),
-      jsxs('div', {
-        style: { maxHeight: 220, overflowY: 'auto' },
-        children: [
-          state.error ? jsx('div', { style: { padding: '4px 10px', fontSize: 11, color: 'var(--ui-text-tertiary)' }, children: state.error }) : null,
-          state.loading ? jsx('div', { style: { padding: '4px 10px', fontSize: 11, color: 'var(--ui-text-tertiary)' }, children: 'Loading…' }) : null,
-          ...state.dirs.map(d => link(d.name, 'folder', () => setPath(d.path), d.path)),
-          !state.loading && !state.error && !state.dirs.length
-            ? jsx('div', { style: { padding: '4px 10px 8px', fontSize: 11, color: 'var(--ui-text-tertiary)' }, children: 'No sub-folders here.' })
-            : null
-        ]
-      })
-    ]
-  })
-}
-
 /**
  * Plus button panel: 1) choose a folder (or add one), 2) choose the agent.
  * `agents`: [{ agent, profile, route }]. onStart(folderPath, agentEntry) does the work.
+ * `grants`: folders the plugin may read (for pictures); onPictures asks for one.
+ * Without the system picker (the web app) a folder is added by typing its path.
  */
-function NewSessionPanel({ folders, agents, canPick, browseRoute, browseStartPath, onClose, onAdd, onRemove, onStart }) {
+function NewSessionPanel({ folders, agents, canPick, grants = [], onClose, onAdd, onRemove, onStart, onPictures }) {
   const [folder, setFolder] = useState(null)
-  const [browsing, setBrowsing] = useState(false)
+  const [typing, setTyping] = useState(!canPick)
   const [busy, setBusy] = useState(false)
   const [typed, setTyped] = useState('')
 
@@ -2094,30 +1971,15 @@ function NewSessionPanel({ folders, agents, canPick, browseRoute, browseStartPat
       ]
     })
 
-  if (!folder && browsing) {
-    return box([
-      bar('Add a folder: browse to it', () => setBrowsing(false)),
-      jsx(FolderBrowser, {
-        route: browseRoute,
-        startPath: browseStartPath || '/',
-        onCancel: () => setBrowsing(false),
-        onPick: async path => {
-          await onAdd(path)
-          setBrowsing(false)
-        }
-      })
-    ])
-  }
-
   if (!folder) {
-    const addRow = canPick || browseRoute
+    const addRow = !typing
       ? jsx(PickRow, {
           left: jsx(Codicon, { name: 'new-folder', size: 14 }),
           title: 'Add a folder…',
           hint: 'Choose one from your computer',
           onClick: async () => {
             const res = await onAdd()
-            if (res === 'browse') setBrowsing(true)
+            if (res === 'type') setTyping(true)
           }
         })
       : jsxs('div', {
@@ -2131,7 +1993,11 @@ function NewSessionPanel({ folders, agents, canPick, browseRoute, browseStartPat
             }),
             jsx('button', {
               type: 'button',
-              onClick: () => normPath(typed) && onAdd(normPath(typed)),
+              onClick: () => {
+                if (!normPath(typed)) return
+                onAdd(normPath(typed))
+                setTyped('')
+              },
               style: { fontSize: 11, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ui-text-secondary)' },
               children: 'Add'
             })
@@ -2158,6 +2024,20 @@ function NewSessionPanel({ folders, agents, canPick, browseRoute, browseStartPat
           ),
           !folders.length
             ? jsx('div', { style: { padding: '6px 10px 10px', fontSize: 11, color: 'var(--ui-text-tertiary)' }, children: 'No folders yet. Add one above.' })
+            : null,
+          canPick && onPictures
+            ? jsx(
+                PickRow,
+                {
+                  left: jsx(Codicon, { name: 'file-media', size: 14 }),
+                  title: 'Project pictures…',
+                  hint: grants.length
+                    ? `Read from ${grants.map(g => g.name || folderName(g.path)).join(', ')}. Add a folder`
+                    : 'Let the Inbox read folder-icon.png in a folder of projects',
+                  onClick: onPictures
+                },
+                '__pictures'
+              )
             : null
         ]
       })
@@ -2207,6 +2087,7 @@ function InboxPane({ page = false }) {
   const scheduledMap = useValue($scheduled)
   const doneSince = useValue($doneSince)
   const addedFolders = useValue($folders)
+  const grants = useValue($grants)
   const focusedId = useValue(host.state.focusedStoredSessionId)
   const [query, setQuery] = useState('')
   const [limits, setLimits] = useState({ earlier: SHELF_BATCH, settled: SHELF_BATCH })
@@ -2225,7 +2106,6 @@ function InboxPane({ page = false }) {
     ro.observe(filterEl)
     return () => ro.disconnect()
   }, [filterEl])
-  const [browseStartPath, setBrowseStartPath] = useState('/')
   const [selectedKey, setSelectedKey] = useState(null) // the clicked row: its big buttons show
   const [laterRow, setLaterRow] = useState(null) // the row whose Later sheet is open
   const [toast, setToast] = useState(null) // { id, text, undo }
@@ -2262,40 +2142,24 @@ function InboxPane({ page = false }) {
   const results = q.data || []
   const focusedKey = focusedId ? focusedKeyNow() : null
   const listed = useMemo(
-    () => buildRows(results, { read, focusedKey, pinOverrides, scheduled: scheduledMap, nowMs: now }),
-    [results, read, focusedKey, pinOverrides, scheduledMap, now]
+    () => buildRows(results, { read, focusedKey, pinOverrides, scheduled: scheduledMap, settled: settledMap, nowMs: now }),
+    [results, read, focusedKey, pinOverrides, scheduledMap, settledMap, now]
   )
-  // Sessions we just settled can still be in a list fetched before the archive
-  // landed: keep them out of the live shelves.
-  const rows = useMemo(() => listed.filter(r => !(r.key in settledMap)), [listed, settledMap])
-  const settled = useMemo(() => settledRows(settledMap), [settledMap])
+  // buildRows already leaves out what is archived here.
+  const rows = listed
+  // A record whose session is listed again is spent (see settledBack): never twice.
+  const settled = useMemo(() => settledRows(settledMap, new Set(listed.map(r => r.key))), [settledMap, listed])
 
-  // The backend still lists a "settled" session well after the archive: it was
-  // un-archived in Hermes, so forget our record.
+  // You worked in a session archived here: it is back in the list as it is.
+  // A session an older version archived in Hermes and that was un-archived
+  // there is listed again too. Either way the Archived record is spent.
   useEffect(() => {
     if (!q.data) return
-    const next = pruneSettled($settled.get(), new Set(listed.map(r => r.key)), q.dataUpdatedAt)
-    if (next !== $settled.get()) saveSettled(next)
-  }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // You replied in a session archived from here: Hermes keeps it archived, so
-  // un-archive it (same call as the Unarchive button) and it shows as it is.
-  useEffect(() => {
-    if (!q.data) return
-    const t = Date.now()
-    const due = revivedSettled($settled.get(), q.data).filter(rec => !(t - (REVIVE_TRIED.get(rec.key) || 0) < REVIVE_RETRY_MS))
-    if (!due.length) return
-    for (const rec of due) REVIVE_TRIED.set(rec.key, t)
-    void archiveRows(due, false).then(({ done, failed }) => {
-      const vanished = failed.filter(f => /not found/i.test(f.error)).map(f => f.row.key)
-      const back = done.map(r => r.key)
-      if (back.length || vanished.length) saveSettled(removeSettled($settled.get(), [...back, ...vanished]))
-      for (const k of [...back, ...vanished]) REVIVE_TRIED.delete(k)
-      if (back.length) {
-        showToast(back.length === 1 ? 'You replied: back from Archived' : `You replied: ${back.length} back from Archived`)
-        q.refetch()
-      }
-    })
+    const map = $settled.get()
+    const { revived, cleared } = settledBack(map, listed)
+    if (!revived.length && !cleared.length) return
+    saveSettled(removeSettled(map, [...revived, ...cleared]))
+    if (revived.length) showToast(revived.length === 1 ? 'You replied: back from Archived' : `You replied: ${revived.length} back from Archived`)
   }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Server state caught up with a local pin toggle: drop the override.
@@ -2330,19 +2194,18 @@ function InboxPane({ page = false }) {
   }, [results])
 
   const folderList = useMemo(() => collectFolders([...rows, ...settled], addedFolders), [rows, settled, addedFolders])
-  // Folder pictures: each folder is looked up on the machine its sessions run on.
+  // Folder pictures: read through ctx.files, only inside folders the user
+  // granted. The grant list is read again with each refresh (it can be
+  // revoked in Settings).
   const iconKey = folderList.map(f => f.path).join('\n')
+  const grantKey = grants.map(g => g.id).join('\n')
   useEffect(() => {
-    const routes = results.map(r => r.route).filter(Boolean)
-    if (!routes.length) return
-    const conn = new Map()
-    for (const r of [...rows, ...settled]) if (r.folder && !conn.has(r.folder)) conn.set(r.folder, r.connectionId || 'local')
-    const jobs = folderList.map(f => ({
-      path: f.path,
-      route: routes.find(r => (r.connectionId || 'local') === conn.get(f.path)) || routes[0]
-    }))
-    ensureIcons(jobs)
-  }, [iconKey, q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
+    let live = true
+    loadGrants().then(() => live && ensureIcons(folderList.map(f => f.path)))
+    return () => {
+      live = false
+    }
+  }, [iconKey, grantKey, q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
   // Agents the plus button can start a session for: every reachable route.
   const startAgents = useMemo(
     () =>
@@ -2371,29 +2234,29 @@ function InboxPane({ page = false }) {
     }
   }
 
-  // Settle = archive in Hermes + remember it here. Opening a row never settles it.
+  // Archive = a mark kept here; the session is not changed in Hermes.
+  // Opening a row never archives it.
   const settle = async list => {
     const targets = list.filter(r => canSettle(r))
     if (!targets.length) return
-    const { done, failed } = await archiveRows(targets, true)
-    if (done.length) {
-      saveSettled(addSettled($settled.get(), done, Date.now()))
-      // An archived session has no Later date any more.
-      const parked = done.filter(r => r.key in $scheduled.get())
-      if (parked.length) saveScheduled(removeScheduled($scheduled.get(), parked.map(r => r.key)))
-    }
-    if (failed.length) {
-      host.notifyError?.(new Error(failed[0].error), `Inbox: could not archive ${failed.length} of ${targets.length} sessions`)
-    }
-    q.refetch()
+    saveSettled(addSettled($settled.get(), targets, Date.now()))
+    // An archived session has no Later date any more.
+    const parked = targets.filter(r => r.key in $scheduled.get())
+    if (parked.length) saveScheduled(removeScheduled($scheduled.get(), parked.map(r => r.key)))
   }
 
   const unsettle = async rec => {
-    const { done, failed } = await archiveRows([rec], false)
-    // Gone from Hermes altogether: nothing to restore, drop the record too.
-    const vanished = failed.some(f => /not found/i.test(f.error))
-    if (done.length || vanished) saveSettled(removeSettled($settled.get(), [rec.key]))
-    if (failed.length && !vanished) host.notifyError?.(new Error(failed[0].error), 'Inbox: could not unarchive that session')
+    const cur = $settled.get()[rec.key]
+    if (!cur) return
+    // Archived in Hermes by a version before 1.0.8: un-archive it there too.
+    if (!cur.local) {
+      const res = await unarchiveInHermes(cur)
+      if (res !== 'done' && res !== 'gone') {
+        host.notifyError?.(new Error(res), 'Inbox: could not unarchive that session in Hermes. Unarchive it from the Hermes sidebar and it comes back here.')
+        return
+      }
+    }
+    saveSettled(removeSettled($settled.get(), [rec.key]))
     q.refetch()
   }
 
@@ -2430,16 +2293,6 @@ function InboxPane({ page = false }) {
     showToast('Reminder cleared', () => saveScheduled({ ...$scheduled.get(), [row.key]: prev }))
   }
 
-  // Where the in-panel folder browser opens (only used when there is no system picker).
-  useEffect(() => {
-    if (!newOpen || !startAgents[0]) return
-    let live = true
-    browseStart(startAgents[0].route, folderList).then(p => live && setBrowseStartPath(p))
-    return () => {
-      live = false
-    }
-  }, [newOpen]) // eslint-disable-line react-hooks/exhaustive-deps
-
   const askSettleAll = (label, list) => {
     const targets = list.filter(r => canSettle(r, { bulk: true, focusedKey }))
     if (targets.length) setConfirm({ label, rows: targets })
@@ -2449,10 +2302,10 @@ function InboxPane({ page = false }) {
     let path = typeof typedPath === 'string' ? typedPath : ''
     if (!path) {
       const files = CTX?.files
-      if (!files?.requestFolder) return 'browse'
+      if (!files?.requestFolder) return 'type'
       const picked = await files.requestFolder()
-      // No system picker in this build (the web app): browse inside the panel.
-      if (picked && !picked.ok && picked.error === 'unavailable') return 'browse'
+      // No system picker in this build (the web app): type the path instead.
+      if (picked && !picked.ok && picked.error === 'unavailable') return 'type'
       if (!picked?.ok || !picked.folder?.path) {
         if (picked && !picked.ok && picked.message && !/cancel/i.test(`${picked.error} ${picked.message}`)) {
           host.notifyError?.(new Error(picked.message), 'Inbox: could not add that folder')
@@ -2468,6 +2321,24 @@ function InboxPane({ page = false }) {
       }
     }
     saveFolders(addFolderRecord($folders.get(), path, Date.now()))
+  }
+
+  // Project pictures: the user grants a folder (say the one that holds the
+  // projects); the Inbox reads folder-icon.* inside it. The grant stays until
+  // it is revoked in Settings.
+  const grantPictures = async () => {
+    const files = CTX?.files
+    if (!files?.requestFolder) return
+    const picked = await files.requestFolder()
+    if (!picked?.ok || !picked.folder) {
+      if (picked && !picked.ok && picked.message && !/cancel|unavailable/i.test(`${picked.error} ${picked.message}`)) {
+        host.notifyError?.(new Error(picked.message), 'Inbox: could not use that folder for pictures')
+      }
+      return
+    }
+    // Folders with no picture so far are looked at again.
+    saveIcons(Object.fromEntries(Object.entries($icons.get()).filter(([, v]) => v.url)))
+    await loadGrants()
   }
 
   // Plan A: create the session with the folder, then open it. Plan B (when that
@@ -2589,8 +2460,8 @@ function InboxPane({ page = false }) {
         folders: folderList,
         agents: startAgents,
         canPick: Boolean(CTX?.files?.requestFolder),
-        browseRoute: startAgents[0]?.route || null,
-        browseStartPath,
+        grants,
+        onPictures: grantPictures,
         onClose: () => setNewOpen(false),
         onAdd: addFolder,
         onRemove: path => saveFolders(removeFolderRecord($folders.get(), path)),
@@ -2748,7 +2619,7 @@ function InboxPane({ page = false }) {
     },
     title: confirm ? `Archive ${confirm.rows.length} ${confirm.label === 'Done' ? 'done' : 'earlier'} sessions?` : '',
     description:
-      'They are archived in Hermes and leave your Chats list. They stay under Archived here, and Unarchive brings them back. Nothing is deleted.',
+      'They move to Archived here. Hermes keeps them as they are; Unarchive brings them back. Nothing is deleted.',
     confirmLabel: 'Archive',
     dismissOnConfirm: true
   })
@@ -2814,6 +2685,7 @@ export default {
   register(ctx) {
     CTX = ctx
     loadState(ctx)
+    void loadGrants()
     ctx.onDispose(() => {
       if (CTX === ctx) CTX = null
     })

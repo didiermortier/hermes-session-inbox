@@ -264,25 +264,18 @@ test('canSettle: single click may archive anything idle (even pinned or open); b
   assert.equal(L.canSettle(row('working'), { bulk: true }), false)
 })
 
-test('settled records: add, cap, remove, prune only after the archive had time to land', () => {
+test('settled records: add (a local mark), cap, remove', () => {
   const r = (id, extra = {}) => ({ key: `local|dev|${id}`, id, profile: 'dev', connectionId: 'local', agent: 'dev', title: `t-${id}`, lastActive: 1, ...extra })
   let m = L.addSettled({}, [r('a'), r('b')], 1000)
   assert.deepEqual(Object.keys(m).sort(), ['local|dev|a', 'local|dev|b'])
   assert.equal(m['local|dev|a'].settledAt, 1000)
+  assert.equal(m['local|dev|a'].local, true, 'a mark made here, Hermes is not changed')
   // cap keeps the most recently settled
   m = L.addSettled(m, [r('c')], 2000, 2)
   assert.equal(Object.keys(m).length, 2)
   assert.ok('local|dev|c' in m)
   // remove
   assert.deepEqual(Object.keys(L.removeSettled(m, ['local|dev|c'])).length, 1)
-  // prune: still listed right after settling = archive not landed yet, keep
-  const fresh = L.addSettled({}, [r('a')], 100_000)
-  const listed = new Set(['local|dev|a'])
-  assert.equal(L.pruneSettled(fresh, listed, 100_000 + 5_000), fresh)
-  // still listed long after = un-archived elsewhere, forget it
-  assert.deepEqual(L.pruneSettled(fresh, listed, 100_000 + 60_000), {})
-  // not listed = correctly archived, keep
-  assert.equal(L.pruneSettled(fresh, new Set(), 100_000 + 60_000), fresh)
 })
 
 test('settledRows: newest settled first, shaped as rows, and filterable', () => {
@@ -300,87 +293,93 @@ test('settledRows: newest settled first, shaped as rows, and filterable', () => 
   assert.deepEqual(shelves.map(s => s.id), ['settled'])
 })
 
-test('archiveRows: fenced REST (snapshot, then PATCH) per session, never the session.archive RPC', async () => {
-  const { host } = await import('@hermes/plugin-sdk')
-  const calls = []
-  host.profileRoutes = async () => [
-    { connectionId: 'local', mode: 'local', profile: 'dev', targetProfile: 'dev' },
-    { connectionId: 'local', mode: 'local', profile: 'default', targetProfile: 'default' }
-  ]
-  let rpc = 0
-  host.requestProfile = async () => {
-    rpc++
-    return {}
+test('archive is local: buildRows hides a session archived here until you work in it again', () => {
+  const at = NOW - 60 * 60_000 // archived an hour ago
+  const rec = (id, extra = {}) => ({ key: `local|dev|${id}`, id, profile: 'dev', connectionId: 'local', agent: 'dev', title: id, settledAt: at, local: true, ...extra })
+  const settled = {
+    'local|dev|quiet': rec('quiet'),
+    'local|dev|replied': rec('replied'),
+    'local|dev|tail': rec('tail'),
+    // archived in Hermes by an older version, now listed again (un-archived there)
+    'local|dev|legacy': rec('legacy', { local: undefined })
   }
-  globalThis.window = {
-    hermesDesktop: {
-      api: async req => {
-        calls.push(req)
-        const m = /\/api\/sessions\/([^/?]+)/.exec(req.path)
-        const id = decodeURIComponent(m[1])
-        if (req.path.includes('/mutation-snapshot')) {
-          if (id === 'gone') return { session_id: id, exists: false, runtime_revision: 0, runtime_generation: null }
-          if (id === 'norev') return { session_id: id, exists: true, runtime_revision: null }
-          return { session_id: id, exists: true, runtime_revision: 7, runtime_generation: 3 }
-        }
-        if (id === 'bad') throw new Error('revision_conflict')
-        return { ok: true }
-      }
+  const results = [
+    {
+      ok: true,
+      profile: 'dev',
+      route: route('dev'),
+      sessions: [
+        sess('quiet', { profile: 'dev', last_active: ago(61) }), // last activity before the archive
+        sess('replied', { profile: 'dev', last_active: ago(5) }), // a reply 55 min after the archive
+        sess('tail', { profile: 'dev', last_active: sec(at + 30_000) }), // end-of-turn write inside the grace
+        sess('legacy', { profile: 'dev', last_active: ago(600) }),
+        sess('plain', { profile: 'dev' })
+      ],
+      live: [],
+      work: []
     }
-  }
-  const rows = [
-    { id: 'a', profile: 'dev', connectionId: 'local' },
-    { id: 'bad', profile: 'dev', connectionId: 'local' },
-    { id: 'c', profile: 'default', connectionId: 'local' },
-    { id: 'gone', profile: 'dev', connectionId: 'local' },
-    { id: 'norev', profile: 'dev', connectionId: 'local' },
-    { id: 'nowhere', profile: 'ghost', connectionId: 'local' }
   ]
-  const res = await L.archiveRows(rows, true)
-  assert.equal(rpc, 0, 'must not use the fenced session.archive RPC')
-  assert.deepEqual(res.done.map(r => r.id).sort(), ['a', 'c'])
-  assert.deepEqual(res.failed.map(f => f.row.id).sort(), ['bad', 'gone', 'norev', 'nowhere'])
-  assert.match(res.failed.find(f => f.row.id === 'gone').error, /not found/i)
-  assert.match(res.failed.find(f => f.row.id === 'norev').error, /revision unavailable/)
-  assert.match(res.failed.find(f => f.row.id === 'bad').error, /revision_conflict/)
+  const rows = L.buildRows(results, { read: L.freshReadState(NOW), settled, nowMs: NOW })
+  assert.deepEqual(rows.map(r => r.id).sort(), ['legacy', 'plain', 'replied'])
+  // the spent records: a reply here, an un-archive in Hermes
+  assert.deepEqual(L.settledBack(settled, rows), { revived: ['local|dev|replied'], cleared: ['local|dev|legacy'] })
+  assert.deepEqual(L.settledBack({}, rows), { revived: [], cleared: [] })
+  // the Archived shelf never shows a session that is listed again
+  const shelf = L.settledRows(settled, new Set(rows.map(r => r.key)))
+  assert.deepEqual(shelf.map(r => r.id).sort(), ['quiet', 'tail'])
+  assert.equal(shelf.find(r => r.id === 'quiet').local, true)
+  // isArchivedHere: only local marks, only until worked in
+  assert.equal(L.isArchivedHere(rec('x'), at - 1000), true)
+  assert.equal(L.isArchivedHere(rec('x'), at + 120_000), false)
+  assert.equal(L.isArchivedHere(rec('x', { local: undefined }), at - 1000), false)
+  assert.equal(L.isArchivedHere(undefined, at), false)
+})
 
-  const snap = calls.find(c => c.path.startsWith('/api/sessions/a/mutation-snapshot'))
-  assert.equal(snap.connectionId, 'local')
-  assert.ok(snap.path.endsWith('?profile=dev'))
-  const patch = calls.find(c => c.method === 'PATCH' && c.path === '/api/sessions/a')
-  assert.equal(patch.connectionId, 'local')
-  assert.equal(patch.body.archived, true)
-  assert.equal(patch.body.pinned, false)
-  assert.equal(patch.body.profile, 'dev')
-  assert.equal(patch.body.expected_revision, 7)
-  assert.equal(patch.body.expected_generation, 3)
-  assert.ok(typeof patch.body.request_id === 'string' && patch.body.request_id.length > 8)
-  // the default profile is addressed by its target profile name
-  assert.equal(calls.find(c => c.method === 'PATCH' && c.path === '/api/sessions/c').body.profile, 'default')
-  // a failed snapshot or a refused write never sends a second write
-  assert.equal(calls.filter(c => c.method === 'PATCH' && c.path === '/api/sessions/gone').length, 0)
-
-  // unarchive: archived:false, no pinned flag
-  calls.length = 0
-  await L.archiveRows([rows[0]], false)
-  const un = calls.find(c => c.method === 'PATCH')
-  assert.equal(un.body.archived, false)
-  assert.ok(!('pinned' in un.body))
-
-  // routes unavailable: every row fails, nothing throws
-  host.profileRoutes = async () => {
-    throw new Error('offline')
+test('unarchiveInHermes (records from before 1.0.8): session.archive, opens the session when Desktop needs it', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
+  host.profileRoutes = async () => [route('dev')]
+  const calls = []
+  let opened = 0
+  host.openSession = async (id, opts) => {
+    calls.push(['open', id, opts.profile])
+    opened++
   }
-  const down = await L.archiveRows([rows[0]], true)
-  assert.equal(down.done.length, 0)
-  assert.equal(down.failed.length, 1)
+  // works only once the session is open in this window
+  host.requestProfile = async (_r, method, params) => {
+    calls.push([method, params])
+    if (!opened) throw new Error('Session revision unavailable; reopen the session before editing metadata')
+    return { ok: true }
+  }
+  const rec = { key: 'local|dev|old', id: 'old', profile: 'dev', connectionId: 'local' }
+  assert.equal(await L.unarchiveInHermes(rec, { wait: 0 }), 'done')
+  assert.deepEqual(calls[0], ['session.archive', { session_id: 'old', archived: false, profile: 'dev' }])
+  assert.deepEqual(calls[1], ['open', 'old', 'dev'])
+  assert.equal(calls.filter(c => c[0] === 'session.archive').length, 2)
+  // gone from Hermes: 'gone', no open
+  calls.length = 0
+  opened = 0
+  host.requestProfile = async () => {
+    throw new Error('Session not found')
+  }
+  assert.equal(await L.unarchiveInHermes(rec, { wait: 0 }), 'gone')
+  assert.equal(calls.length, 0)
+  // keeps failing: the last error, tried a bounded number of times
+  let n = 0
+  host.requestProfile = async () => {
+    n++
+    throw new Error('Session revision unavailable')
+  }
+  assert.match(await L.unarchiveInHermes(rec, { wait: 0, tries: 3 }), /revision unavailable/)
+  assert.equal(n, 3)
+  // no route to that agent
+  assert.match(await L.unarchiveInHermes({ ...rec, profile: 'ghost' }, { wait: 0 }), /no route/)
+})
 
-  // no REST door in this build: a clear error, not a crash
-  host.profileRoutes = async () => [{ connectionId: 'local', profile: 'dev', targetProfile: 'dev' }]
-  globalThis.window = {}
-  const nodoor = await L.archiveRows([rows[0]], true)
-  assert.match(nodoor.failed[0].error, /REST door unavailable/)
-  delete globalThis.window
+test('no raw Desktop bridge: plugin.js never touches window.hermesDesktop or /api/', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const src = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
+  assert.ok(!src.includes('hermesDesktop'))
+  assert.ok(!/['"`]\/api\//.test(src))
 })
 
 test('folder helpers: normPath, folderOf, folderName, folderDisplay', () => {
@@ -753,40 +752,62 @@ test('icon cache: fresh, trim, parse junk', () => {
   })
 })
 
-test('resolveFolderIcon: reads the picture through the REST door, walks up, falls back to nothing', async () => {
+test('grantFor: the nearest granted folder that holds a path', () => {
+  const grants = [
+    { id: 'g1', name: 'Projects', path: '/Users/me/Hermes/Projects' },
+    { id: 'g2', name: 'Today', path: '/Users/me/Hermes/Projects/Today/' },
+    { id: 'g3', name: 'Proj', path: '/Users/me/Hermes/Proj' }
+  ]
+  assert.equal(L.grantFor(grants, '/Users/me/Hermes/Projects/Garden').id, 'g1')
+  assert.equal(L.grantFor(grants, '/Users/me/Hermes/Projects').id, 'g1')
+  assert.equal(L.grantFor(grants, '/Users/me/Hermes/Projects/Today/app').id, 'g2')
+  // a sibling with a shared prefix is not inside
+  assert.equal(L.grantFor(grants, '/Users/me/Hermes/ProjectsOld/x'), null)
+  assert.equal(L.grantFor(grants, '/Users/me/Hermes'), null)
+  assert.equal(L.grantFor([], '/Users/me'), null)
+  assert.equal(L.grantFor(grants, 'relative'), null)
+})
+
+test('resolveFolderIcon: reads the picture through ctx.files inside a granted folder, walks up, falls back to nothing', async () => {
   const PNG = 'data:image/png;base64,iVBORw0KGgo='
+  const grants = [{ id: 'g1', name: 'Projects', path: '/Users/me/Hermes/Projects' }]
   const calls = []
-  const fake = tree => async ({ path, connectionId }) => {
-    calls.push({ path, connectionId })
-    const u = new URL(path, 'http://x')
-    const p = u.searchParams.get('path')
-    if (u.pathname === '/api/fs/list') return tree[p] ? { entries: tree[p].map(name => ({ name, isDirectory: false })) } : { entries: [], error: 'ENOENT' }
-    if (u.pathname === '/api/fs/read-data-url') return { dataUrl: PNG }
-    throw new Error('unexpected ' + path)
-  }
-  const route = { connectionId: 'c1', profile: 'work', targetProfile: 'work' }
+  // tree: relative path inside g1 -> file names
+  const files = tree => ({
+    list: async (folder, path) => {
+      calls.push(['list', folder, path])
+      return tree[path] ? { ok: true, truncated: false, entries: tree[path].map(name => ({ name, path: path ? `${path}/${name}` : name, isDirectory: false })) } : { ok: false, error: 'not-found', message: 'x' }
+    },
+    readDataUrl: async (folder, path) => {
+      calls.push(['read', folder, path])
+      return { ok: true, url: PNG }
+    }
+  })
   // icon in the folder itself
-  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', fake({ '/Users/me/Hermes/Projects/Today': ['a.md', 'folder-icon.png'] })), PNG)
-  const read = calls.find(c => c.path.startsWith('/api/fs/read-data-url'))
-  assert.ok(read.path.includes(encodeURIComponent('/Users/me/Hermes/Projects/Today/folder-icon.png')))
-  assert.ok(read.path.includes('profile=work'))
-  assert.equal(read.connectionId, 'c1')
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', files({ Today: ['a.md', 'folder-icon.png'] }), grants), PNG)
+  assert.deepEqual(calls.find(c => c[0] === 'read'), ['read', 'g1', 'Today/folder-icon.png'])
   // icon one level up (a sub-repo)
-  assert.equal(
-    await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Garden/garden', fake({ '/Users/me/Hermes/Projects/Garden/garden': ['src'], '/Users/me/Hermes/Projects/Garden': ['folder-icon.svg'] })),
-    PNG
-  )
-  // no icon anywhere: ''
-  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', fake({ '/Users/me/Hermes/Projects/Today': ['a.md'] })), '')
-  // agent folder: no calls at all
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Garden/garden', files({ 'Garden/garden': ['src'], Garden: ['folder-icon.svg'] }), grants), PNG)
+  // the granted folder itself holds the icon (relative path '')
+  const own = [{ id: 'g9', name: 'Today', path: '/Users/me/Hermes/Projects/Today' }]
   calls.length = 0
-  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Agents/coder', fake({ '/Users/me/Hermes/Agents/coder': ['folder-icon.png'] })), '')
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', files({ '': ['folder-icon.png'] }), own), PNG)
+  assert.deepEqual(calls.find(c => c[0] === 'read'), ['read', 'g9', 'folder-icon.png'])
+  // no icon anywhere: ''
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', files({ Today: ['a.md'] }), grants), '')
+  // not inside any grant, or an agent folder: no calls at all
+  calls.length = 0
+  assert.equal(await L.resolveFolderIcon('/Users/me/Elsewhere/x', files({}), grants), '')
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Agents/coder', files({}), [{ id: 'h', path: '/Users/me/Hermes' }]), '')
   assert.equal(calls.length, 0)
-  // door missing, door throwing, not an image: ''
-  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', null), '')
-  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', async () => { throw new Error('down') }), '')
-  const notImage = async ({ path }) => (path.includes('/list') ? { entries: [{ name: 'folder-icon.png', isDirectory: false }] } : { dataUrl: 'data:text/plain;base64,AA' })
-  assert.equal(await L.resolveFolderIcon(route, '/Users/me/Hermes/Projects/Today', notImage), '')
+  // no ctx.files (web app), a throwing door, not an image: ''
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', null, grants), '')
+  const boom = { list: async () => { throw new Error('down') }, readDataUrl: async () => ({ ok: true, url: PNG }) }
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', boom, grants), '')
+  const notImage = { list: async () => ({ ok: true, entries: [{ name: 'folder-icon.png', isDirectory: false }] }), readDataUrl: async () => ({ ok: true, url: 'data:text/plain;base64,AA' }) }
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', notImage, grants), '')
+  const refused = { list: async () => ({ ok: true, entries: [{ name: 'folder-icon.png', isDirectory: false }] }), readDataUrl: async () => ({ ok: false, error: 'too-large', message: 'x' }) }
+  assert.equal(await L.resolveFolderIcon('/Users/me/Hermes/Projects/Today', refused, grants), '')
 })
 
 test('register() wires a docked pane, a rail button + page, a palette command and a keybind', () => {
@@ -820,50 +841,12 @@ test('register() wires a docked pane, a rail button + page, a palette command an
   assert.equal(typeof store.get('read').since, 'number')
 })
 
-test('folder browser helpers: listFolders, parentFolder, browseStart', async () => {
+test('parentFolder', () => {
   assert.equal(L.parentFolder('/a/b/c'), '/a/b')
   assert.equal(L.parentFolder('/a/b/'), '/a')
   assert.equal(L.parentFolder('/a'), '/')
   assert.equal(L.parentFolder('/'), '/')
   assert.equal(L.parentFolder(''), '/')
-
-  const calls = []
-  globalThis.window = {
-    hermesDesktop: {
-      api: async req => {
-        calls.push(req)
-        if (req.path.startsWith('/api/fs/default-cwd')) return { cwd: '/home/me/work', branch: null }
-        if (req.path.includes('boom')) throw new Error('403 outside boundary')
-        if (req.path.includes('denied')) return { entries: [], error: 'EACCES' }
-        return {
-          entries: [
-            { name: 'zeta', path: '/p/zeta', isDirectory: true },
-            { name: '.git', path: '/p/.git', isDirectory: true },
-            { name: 'readme.md', path: '/p/readme.md', isDirectory: false },
-            { name: 'alpha', path: '/p/alpha', isDirectory: true }
-          ]
-        }
-      }
-    }
-  }
-  const route = { connectionId: 'local', profile: 'dev', targetProfile: 'dev' }
-  const ok = await L.listFolders(route, '/p dir')
-  assert.deepEqual(ok.dirs.map(d => d.name), ['zeta', 'alpha'], 'folders only, no hidden, backend order kept')
-  assert.equal(calls[0].path, '/api/fs/list?path=%2Fp%20dir&profile=dev')
-  assert.equal(calls[0].connectionId, 'local')
-  const denied = await L.listFolders(route, '/denied')
-  assert.equal(denied.dirs.length, 0)
-  assert.match(denied.error, /EACCES/)
-  const boom = await L.listFolders(route, '/boom')
-  assert.match(boom.error, /403/)
-
-  assert.equal(await L.browseStart(route, [{ path: '/Users/me/Hermes/Projects/garden' }]), '/Users/me/Hermes/Projects')
-  assert.equal(await L.browseStart(route, []), '/home/me/work')
-  globalThis.window = {}
-  const none = await L.listFolders(route, '/p')
-  assert.match(none.error, /not available/)
-  assert.equal(await L.browseStart(route, []), '/')
-  delete globalThis.window
 })
 
 test('filterLayout: one column per agent cell, sized to fit, never wider than 38', () => {
@@ -989,63 +972,4 @@ test('fetchAll asks subagent.roster per profile and survives a backend without i
   assert.deepEqual(dev.work, [{ session_id: 'dev-1', subagents: 2, background: 0 }])
   assert.equal(def.ok, true)
   assert.equal(def.work, null)
-})
-
-test('revivedSettled: a reply after you archived from here brings the session back', () => {
-  const at = NOW - 60 * 60_000 // archived an hour ago
-  const map = {
-    'local|dev|replied': { key: 'local|dev|replied', id: 'replied', profile: 'dev', connectionId: 'local', settledAt: at },
-    'local|dev|quiet': { key: 'local|dev|quiet', id: 'quiet', profile: 'dev', connectionId: 'local', settledAt: at },
-    'local|dev|tail': { key: 'local|dev|tail', id: 'tail', profile: 'dev', connectionId: 'local', settledAt: at },
-    'local|ops|replied': { key: 'local|ops|replied', id: 'replied', profile: 'ops', connectionId: 'local', settledAt: at }
-  }
-  const results = [
-    {
-      ok: true,
-      profile: 'dev',
-      route: route('dev'),
-      archived: [
-        sess('replied', { profile: 'dev', archived: true, last_active: ago(5) }), // reply 55 min after the archive
-        sess('quiet', { profile: 'dev', archived: true, last_active: ago(61) }), // last activity before the archive
-        sess('tail', { profile: 'dev', archived: true, last_active: sec(at + 30_000) }), // end-of-turn write inside the grace
-        sess('elsewhere', { profile: 'dev', archived: true, last_active: ago(1) }) // archived in Hermes, not from here
-      ]
-    },
-    { ok: true, profile: 'ops', route: route('ops'), archived: null },
-    { ok: false, profile: 'researcher', route: route('researcher') }
-  ]
-  assert.deepEqual(L.revivedSettled(map, results).map(r => r.key), ['local|dev|replied'])
-  assert.deepEqual(L.revivedSettled({}, results), [])
-  assert.deepEqual(L.revivedSettled(map, null), [])
-})
-
-test('fetchAll peeks at recently active archived sessions through the REST door', async () => {
-  const { host } = await import('@hermes/plugin-sdk')
-  const paths = []
-  host.profileRoutes = async () => [route('dev')]
-  host.listPersistedSessions = async () => ({ sessions: [] })
-  host.requestProfile = async () => ({ sessions: [] })
-  globalThis.window = {
-    hermesDesktop: {
-      api: async req => {
-        paths.push(req.path)
-        return { sessions: [sess('a1', { profile: 'dev', archived: true }), sess('pinned-live', { profile: 'dev', pinned: true })] }
-      }
-    }
-  }
-  const [dev] = await L.fetchAll()
-  assert.equal(paths.length, 1)
-  const u = new URL(paths[0], 'http://x')
-  assert.equal(u.pathname, '/api/profiles/sessions')
-  assert.equal(u.searchParams.get('archived'), 'only')
-  assert.equal(u.searchParams.get('order'), 'recent')
-  assert.equal(u.searchParams.get('profile'), 'dev')
-  // pinned live rows the backend back-fills are not archived: left out
-  assert.deepEqual(dev.archived.map(s => s.id), ['a1'])
-  // no REST door (or it fails): null, the rest still loads
-  globalThis.window = {}
-  const [dev2] = await L.fetchAll()
-  assert.equal(dev2.ok, true)
-  assert.equal(dev2.archived, null)
-  delete globalThis.window
 })
