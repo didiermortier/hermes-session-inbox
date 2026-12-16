@@ -1,12 +1,15 @@
 # Session Inbox
 
-![Session Inbox logo](assets/logo.png)
+![Session Inbox: every session from every agent, in one inbox](assets/catalog/banner.png)
 
-One flat list of your sessions from **every** Hermes profile. A plugin for [Hermes Desktop](https://hermes-agent.nousresearch.com).
+Every session from every Hermes agent, in one inbox. A plugin for [Hermes Desktop](https://hermes-agent.nousresearch.com).
 
-![The Session Inbox panel: Ready for you on top, Working, Scheduled, Earlier and Archived pinned to the bottom](assets/screenshot.png)
+| | |
+|---|---|
+| ![Ready for you on top](assets/catalog/02-ready.png) | ![Park a session until later](assets/catalog/03-later.png) |
+| ![Act on several sessions at once](assets/catalog/04-select.png) | ![Filter by agent or project](assets/catalog/05-filter.png) |
 
-*Layout preview, drawn with sample data.*
+*Screenshots: the plugin's own code, drawn with sample sessions.*
 
 ## What it is
 
