@@ -21,7 +21,8 @@
  *                                               subagents and background
  *                                               processes still running
  * Local state (ctx.storage): read marks for sessions core does not track,
- * the open bottom group, the agent and folder filters, the Archived marks, the
+ * the open bottom group, the agent and folder filters, the agents hidden from
+ * the Inbox, the Archived marks, the
  * Scheduled ("Later") dates, and the folders added from the plus button.
  * Archive is a mark in plugin storage only: the session is not changed in
  * Hermes (the SDK has no archive call for stored sessions yet).
@@ -204,6 +205,51 @@ export function removeFolderRecord(map, path) {
 export function agentName(profile) {
   const p = String(profile || '').trim()
   return !p || p === 'default' ? 'hermes' : p
+}
+
+/**
+ * Which agent a route is: the profile name on this device ("hermes", "ops"),
+ * "name@connection" on another one. Two machines both run a "default"
+ * profile; without the connection they would be one agent in the filters.
+ */
+export function agentKey(profile, route) {
+  const name = agentName(profile)
+  const conn = route?.connectionId
+  return !route || route.mode === 'local' || !conn ? name : `${name}@${conn}`
+}
+
+/** "ops" stays "ops"; "hermes@faro" reads "hermes · faro". */
+export function agentLabel(key) {
+  const s = String(key || '')
+  const at = s.indexOf('@')
+  return at < 0 ? s : `${s.slice(0, at)} · ${s.slice(at + 1)}`
+}
+
+/**
+ * The filter line's words: "All agents and folders", "hermes, ops", "3 agents · Mar".
+ * `agents`: labels picked; `folders`: folder names picked.
+ */
+export function filterSummary(agents = [], folders = []) {
+  const part = (list, noun) => (list.length === 0 ? '' : list.length <= 2 ? list.join(', ') : `${list.length} ${noun}`)
+  const text = [part(agents, 'agents'), part(folders, 'folders')].filter(Boolean).join(' · ')
+  return text || 'All agents and folders'
+}
+
+/**
+ * Agents in the filter panel, most used first: sessions active in the last
+ * 7 days, then all sessions, then name. `agents`: [{ agent, ... }].
+ */
+export function agentOrder(agents, rows, nowMs = Date.now()) {
+  const week = nowMs - 7 * 86_400_000
+  const recent = {}
+  const total = {}
+  for (const r of rows) {
+    total[r.agent] = (total[r.agent] || 0) + 1
+    if ((r.lastActive || 0) >= week) recent[r.agent] = (recent[r.agent] || 0) + 1
+  }
+  return [...agents].sort(
+    (a, b) => (recent[b.agent] || 0) - (recent[a.agent] || 0) || (total[b.agent] || 0) - (total[a.agent] || 0) || a.agent.localeCompare(b.agent)
+  )
 }
 
 /** Stable key for a session across connections and profiles. */
@@ -394,7 +440,7 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
         id: s.id,
         profile,
         connectionId,
-        agent: agentName(profile),
+        agent: agentKey(profile, r.route),
         route: r.route,
         folder: folderOf(s),
         title: String(s.title || s.preview || 'Untitled').trim() || 'Untitled',
@@ -423,7 +469,7 @@ export function filterRows(rows, { agents = [], folders = [], query = '' } = {})
     if (want.size && !want.has(r.agent)) return false
     if (wantFolders.size && !wantFolders.has(r.folder)) return false
     if (q) {
-      const hay = [r.title, r.preview, r.agent, r.folder || ''].join('\n').toLowerCase()
+      const hay = [r.title, r.preview, agentLabel(r.agent), r.folder || ''].join('\n').toLowerCase()
       if (!hay.includes(q)) return false
     }
     return true
@@ -492,6 +538,72 @@ export function canSettle(row, { bulk = false, focusedKey = null } = {}) {
   if (row.status === 'needs' || row.status === 'working') return false
   if (bulk && (row.pinned || row.key === focusedKey)) return false
   return true
+}
+
+/** Can this row get a Later date? Not while it runs, waits for you, or is archived. */
+export function canLater(row) {
+  return Boolean(row) && !row.settled && row.status !== 'needs' && row.status !== 'working'
+}
+
+// ---- Select (several rows at once) ------------------------------------------
+
+/**
+ * Shift-click: the keys from `anchor` to `key` in `order`, both included.
+ * No known anchor: just `key`. A key not in `order`: nothing.
+ */
+export function rangeKeys(order, anchor, key) {
+  const b = order.indexOf(key)
+  if (b < 0) return []
+  const a = anchor == null ? -1 : order.indexOf(anchor)
+  if (a < 0) return [key]
+  return order.slice(Math.min(a, b), Math.max(a, b) + 1)
+}
+
+/**
+ * What each button of the select bar acts on. A row that cannot take an
+ * action is skipped for that action, never an error.
+ *   archive   - live rows that may be archived (a deliberate pick: pinned too)
+ *   later     - live rows that may get a Later date
+ *   pinTo     - true = Pin (some picked row is not pinned), false = Unpin all
+ *   pin       - live rows whose pin changes
+ *   unarchive - picked rows under Archived
+ */
+export function bulkPlan(rows) {
+  const live = (rows || []).filter(r => r && !r.settled)
+  const pinTo = live.some(r => !r.pinned)
+  return {
+    archive: live.filter(r => canSettle(r)),
+    later: live.filter(canLater),
+    pinTo,
+    pin: live.filter(r => Boolean(r.pinned) !== pinTo),
+    unarchive: (rows || []).filter(r => r && r.settled)
+  }
+}
+
+// ---- Hidden agents ------------------------------------------------------------
+
+/** Leave out the rows of agents hidden from the Inbox (names as agentName gives them). */
+export function withoutHidden(rows, hidden = []) {
+  if (!hidden || !hidden.length) return rows
+  const drop = new Set(hidden)
+  return rows.filter(r => !drop.has(r.agent))
+}
+
+/**
+ * Hide or show one agent. Never hides the last agent still shown (`present`:
+ * every agent name); a hidden agent also leaves the agent filter.
+ * Returns the prefs patch, or null when nothing changes.
+ */
+export function toggleHidden(prefs, agent, present) {
+  const hidden = new Set(prefs.hidden || [])
+  if (hidden.has(agent)) {
+    hidden.delete(agent)
+    return { hidden: [...hidden] }
+  }
+  const stillShown = present.filter(a => a !== agent && !hidden.has(a))
+  if (!stillShown.length) return null
+  hidden.add(agent)
+  return { hidden: [...hidden], agents: (prefs.agents || []).filter(a => a !== agent) }
 }
 
 // ---- Settled records (plugin storage) --------------------------------------
@@ -766,6 +878,10 @@ export const _internals = {
   filterLayout,
   folderSlots,
   agentName,
+  agentKey,
+  agentLabel,
+  filterSummary,
+  agentOrder,
   buildRows,
   deriveStatus,
   filterRows,
@@ -794,6 +910,11 @@ export const _internals = {
   isDoneRow,
   rowIconKind,
   canSettle,
+  canLater,
+  rangeKeys,
+  bulkPlan,
+  withoutHidden,
+  toggleHidden,
   groupShelves,
   isListable,
   isRunningElsewhere,
@@ -1093,7 +1214,7 @@ export async function startSession(folder, route) {
 let CTX = null
 const $refresh = atom(0) // bumped by gateway events, debounced
 const $read = atom(freshReadState(Date.now()))
-const $prefs = atom({ dockOpen: null, agents: [], folders: [] })
+const $prefs = atom({ dockOpen: null, agents: [], folders: [], hidden: [] }) // hidden: agents left out of the Inbox
 const $folders = atom({}) // { [path]: { path, addedAt, usedAt?, lastAgent? } } folders added or used from here
 const $settled = atom({}) // { [rowKey]: record } sessions archived from here
 const $scheduled = atom({}) // { [rowKey]: record } sessions parked with a Later date
@@ -1111,7 +1232,8 @@ function loadState(ctx) {
   $prefs.set({
     dockOpen: DOCK_IDS.includes(p.dockOpen) ? p.dockOpen : null,
     agents: Array.isArray(p.agents) ? p.agents.filter(a => typeof a === 'string') : [],
-    folders: Array.isArray(p.folders) ? p.folders.filter(f => typeof f === 'string') : []
+    folders: Array.isArray(p.folders) ? p.folders.filter(f => typeof f === 'string') : [],
+    hidden: Array.isArray(p.hidden) ? p.hidden.filter(a => typeof a === 'string') : []
   })
   const fo = ctx.storage.get('folders', null)
   $folders.set(fo && typeof fo === 'object' && !Array.isArray(fo) ? { ...fo } : {})
@@ -1301,8 +1423,8 @@ function AgentChip({ profile, agent, size = 18 }) {
 function AgentPic({ profile, agent, connectionId, size = 18 }) {
   return jsx('span', {
     role: 'img',
-    'aria-label': agent,
-    title: agent,
+    'aria-label': agentLabel(agent),
+    title: agentLabel(agent),
     style: { display: 'inline-grid', width: size, height: size, flex: 'none' },
     children: AgentOrb
       ? jsx(AgentOrb, { profile, connectionId, size })
@@ -1404,16 +1526,17 @@ const PILL = {
  * A labelled action button. `size` lg is finger-sized; tile stacks the icon
  * over the label and fills its grid cell. `span` centres it on a line of its own.
  */
-function Pill({ icon, label, onClick, active, size = 'sm', span = false }) {
+function Pill({ icon, label, text, onClick, active, size = 'sm', span = false, disabled = false }) {
   const [hover, setHover] = useState(false)
   const z = PILL[size] || PILL.sm
   return jsxs('button', {
     type: 'button',
     title: label,
     'aria-label': label,
+    disabled,
     onClick: e => {
       e.stopPropagation()
-      onClick()
+      if (!disabled) onClick()
     },
     onKeyDown: e => e.stopPropagation(),
     onMouseEnter: () => setHover(true),
@@ -1428,13 +1551,14 @@ function Pill({ icon, label, onClick, active, size = 'sm', span = false }) {
       padding: z.padding,
       borderRadius: z.radius,
       fontSize: z.fontSize,
-      cursor: 'pointer',
+      cursor: disabled ? 'default' : 'pointer',
+      opacity: disabled ? 0.4 : 1,
       touchAction: 'manipulation',
       color: active ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
-      background: active || hover ? 'var(--ui-control-active-background)' : 'transparent',
+      background: (active || hover) && !disabled ? 'var(--ui-control-active-background)' : 'transparent',
       border: `1px solid ${active ? 'var(--ui-stroke-primary)' : 'var(--ui-stroke-tertiary)'}`
     },
-    children: [jsx(Codicon, { name: icon, size: z.icon }), label]
+    children: [jsx(Codicon, { name: icon, size: z.icon }), text ?? label]
   })
 }
 
@@ -1468,14 +1592,16 @@ function HoverButton({ icon, label, onClick }) {
   })
 }
 
-function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen, onPin, onSettle, onUnsettle, onLater, onWake, onClearDate }) {
+function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, picking = false, picked = false, onOpen, onPin, onSettle, onUnsettle, onLater, onWake, onClearDate, onStartPick }) {
   const [hover, setHover] = useState(false)
   const settledRow = row.settled === true
   const parked = row.status === 'scheduled'
   const dated = !settledRow && (parked || row.due) // carries a Later date you can clear
   const age = settledRow ? row.settledAt : row.lastActive
-  const canLater = !settledRow && row.status !== 'needs' && row.status !== 'working'
-  const showHover = hover && !selected && !settledRow && (canLater || canSettleRow)
+  const rowCanLater = canLater(row)
+  // In select mode a click picks the row: no buttons of its own.
+  const open = selected && !picking
+  const showHover = hover && !open && !picking && !settledRow && (rowCanLater || canSettleRow)
   const dateText = row.dueAt && (parked || row.due) ? formatWhen(row.dueAt, now) : ''
   const workText = !settledRow && row.status === 'working' ? liveWorkText(row) : ''
   const sub = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }
@@ -1483,12 +1609,18 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
     role: 'button',
     tabIndex: 0,
     'data-session-inbox-row': row.status,
-    'aria-expanded': selected,
-    onClick: () => onOpen(row),
+    'data-session-inbox-picked': picking ? String(picked) : undefined,
+    'aria-expanded': open,
+    'aria-pressed': picking ? picked : undefined,
+    onClick: e => onOpen(row, e),
+    // Shift-click picks a range: keep the browser from selecting text too.
+    onMouseDown: e => {
+      if (e.shiftKey) e.preventDefault()
+    },
     onKeyDown: e => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
-        onOpen(row)
+        onOpen(row, e)
       }
     },
     onMouseEnter: () => setHover(true),
@@ -1496,21 +1628,29 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
     style: {
       padding: '7px 12px 8px',
       cursor: 'pointer',
-      opacity: dim && !selected ? 0.66 : 1,
+      userSelect: picking ? 'none' : undefined,
+      opacity: dim && !open && !picked ? 0.66 : 1,
       background:
-        focused || selected
+        focused || open || picked
           ? 'var(--ui-row-active-background, var(--ui-control-active-background))'
           : hover
             ? 'var(--ui-row-hover-background, var(--ui-control-hover-background))'
             : 'transparent'
     },
     children: [
-      // Line 1: status icon, then the whole width for the title. The age
-      // gives way to two small buttons on hover; nothing floats over the title.
+      // Line 1: status icon (a round check in select mode), then the whole
+      // width for the title. The age gives way to two small buttons on hover;
+      // nothing floats over the title.
       jsxs('div', {
         style: { ...sub, gap: 8, minHeight: 26, fontSize: 14, color: 'var(--ui-text-primary)' },
         children: [
-          jsx(StatusIcon, { kind: rowIconKind(row, doneSince) }),
+          picking
+            ? jsx('span', {
+                'data-session-inbox-check': picked,
+                style: { width: 18, height: 18, flex: 'none', display: 'grid', placeItems: 'center', color: picked ? 'var(--ui-text-primary)' : 'var(--ui-text-tertiary)' },
+                children: jsx(Codicon, { name: picked ? 'pass-filled' : 'circle-large-outline', size: 16 })
+              })
+            : jsx(StatusIcon, { kind: rowIconKind(row, doneSince) }),
           jsx('span', {
             title: row.title,
             style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 },
@@ -1521,7 +1661,7 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
                 'data-session-inbox-hover': true,
                 style: { display: 'inline-flex', gap: 4, flex: 'none' },
                 children: [
-                  canLater ? jsx(HoverButton, { icon: 'clock', label: 'Later', onClick: () => onLater(row) }, 'later') : null,
+                  rowCanLater ? jsx(HoverButton, { icon: 'clock', label: 'Later', onClick: () => onLater(row) }, 'later') : null,
                   canSettleRow ? jsx(HoverButton, { icon: 'archive', label: 'Archive', onClick: () => onSettle([row]) }, 'archive') : null
                 ]
               })
@@ -1566,7 +1706,7 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
         ]
       }),
       // The clicked row shows finger-sized, labelled buttons (works without hover).
-      selected
+      open
         ? jsxs('div', {
             'data-session-inbox-actions': true,
             // The buttons share the row's width: one line, no gap at the end,
@@ -1583,7 +1723,7 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
                       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(56px, 1fr))', gap: 6 },
                       children: [
                         canSettleRow ? jsx(Pill, { size: 'tile', icon: 'archive', label: 'Archive', active: true, onClick: () => onSettle([row]) }, 'archive') : null,
-                        canLater ? jsx(Pill, { size: 'tile', icon: 'clock', label: parked ? 'Move' : 'Later', onClick: () => onLater(row) }, 'later') : null,
+                        rowCanLater ? jsx(Pill, { size: 'tile', icon: 'clock', label: parked ? 'Move' : 'Later', onClick: () => onLater(row) }, 'later') : null,
                         jsx(
                           Pill,
                           { size: 'tile', icon: row.pinned ? 'pinned' : 'pin', label: row.pinned ? 'Unpin' : 'Pin', active: row.pinned, onClick: () => onPin(row) },
@@ -1606,7 +1746,8 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
         children: settledRow
           ? [
               jsx(ContextMenuItem, { onSelect: () => onOpen(row), children: 'Open' }, 'open'),
-              jsx(ContextMenuItem, { onSelect: () => onUnsettle(row), children: 'Unarchive' }, 'unsettle')
+              jsx(ContextMenuItem, { onSelect: () => onUnsettle(row), children: 'Unarchive' }, 'unsettle'),
+              !picking && onStartPick ? jsx(ContextMenuItem, { onSelect: () => onStartPick(row), children: 'Select…' }, 'pick') : null
             ]
           : [
               jsx(ContextMenuItem, { onSelect: () => onOpen(row), children: 'Open' }, 'open'),
@@ -1614,8 +1755,10 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, onOpen
               canSettleRow ? jsx(ContextMenuItem, { onSelect: () => onSettle([row]), children: 'Archive' }, 'settle') : null,
               parked ? jsx(ContextMenuItem, { onSelect: () => onWake(row), children: 'Back to me now' }, 'wake') : null,
               dated ? jsx(ContextMenuItem, { onSelect: () => onClearDate(row), children: 'Clear reminder' }, 'clear') : null,
-              canLater ? jsx(ContextMenuItem, { onSelect: () => onLater(row), children: parked ? 'Move…' : 'Later…' }, 'later') : null,
-              jsx(ContextMenuItem, { onSelect: () => onPin(row), children: row.pinned ? 'Unpin' : 'Pin' }, 'pin')
+              rowCanLater ? jsx(ContextMenuItem, { onSelect: () => onLater(row), children: parked ? 'Move…' : 'Later…' }, 'later') : null,
+              jsx(ContextMenuItem, { onSelect: () => onPin(row), children: row.pinned ? 'Unpin' : 'Pin' }, 'pin'),
+              !picking && onStartPick ? jsx(ContextMenuSeparator, {}, 'sep2') : null,
+              !picking && onStartPick ? jsx(ContextMenuItem, { onSelect: () => onStartPick(row), children: 'Select…' }, 'pick') : null
             ]
       })
     ]
@@ -1664,11 +1807,11 @@ function DockHeader({ label, count, open, onToggle, hint, action, first }) {
 }
 
 /** An agent filter: its round picture, with a small number for what waits on you. */
-function AgentFilter({ agent, profile, on, count, onClick, size = FILTER_MAX }) {
+function AgentFilter({ agent, profile, connectionId, on, count, onClick, size = FILTER_MAX }) {
   return jsxs('button', {
     type: 'button',
-    title: agent,
-    'aria-label': agent,
+    title: agentLabel(agent),
+    'aria-label': agentLabel(agent),
     'aria-pressed': on,
     onClick,
     style: {
@@ -1686,7 +1829,7 @@ function AgentFilter({ agent, profile, on, count, onClick, size = FILTER_MAX }) 
       opacity: on ? 1 : 0.88
     },
     children: [
-      jsx(AgentPic, { profile, agent, size: size - 6 }),
+      jsx(AgentPic, { profile, agent, connectionId, size: size - 6 }),
       count > 0
         ? jsx('span', {
             'aria-label': `${count} waiting`,
@@ -1810,10 +1953,11 @@ function SheetOption({ label, hint, icon, onClick }) {
  * "Come back to this": pick when a session returns to Ready for you. A sheet
  * over the bottom of the panel. onPick(ms) does the work, onClose dismisses.
  */
-function LaterSheet({ row, now, onPick, onClose }) {
+function LaterSheet({ count = 1, now, onPick, onClose }) {
   const [custom, setCustom] = useState(false)
   const [value, setValue] = useState(() => toLocalInput(scheduleOptions(now).find(o => o.id === 'tomorrow')?.at || now + 86_400_000))
   const when = parseWhen(value, now)
+  const heading = count > 1 ? `Come back to these ${count}` : 'Come back to this'
   return jsxs('div', {
     'data-session-inbox-sheet': true,
     style: { position: 'absolute', inset: 0, zIndex: 30, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' },
@@ -1821,7 +1965,7 @@ function LaterSheet({ row, now, onPick, onClose }) {
       jsx('div', { onClick: onClose, style: { position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.45)' } }),
       jsxs('div', {
         role: 'dialog',
-        'aria-label': 'Come back to this',
+        'aria-label': heading,
         style: {
           position: 'relative',
           padding: '14px 10px 12px',
@@ -1831,11 +1975,10 @@ function LaterSheet({ row, now, onPick, onClose }) {
           boxShadow: '0 -8px 24px rgba(0,0,0,0.25)'
         },
         children: [
-          jsx('div', { style: { padding: '0 10px', fontSize: 16, fontWeight: 600, color: 'var(--ui-text-primary)' }, children: 'Come back to this' }),
+          jsx('div', { style: { padding: '0 10px', fontSize: 16, fontWeight: 600, color: 'var(--ui-text-primary)' }, children: heading }),
           jsx('div', {
-            title: row.title,
             style: { padding: '2px 10px 8px', fontSize: 12.5, color: 'var(--ui-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-            children: 'Same session, same chat. It returns to Ready for you on the day.'
+            children: count > 1 ? 'Same sessions, same chats. They return to Ready for you on the day.' : 'Same session, same chat. It returns to Ready for you on the day.'
           }),
           ...scheduleOptions(now).map(o => jsx(SheetOption, { label: o.label, hint: formatWhen(o.at, now), onClick: () => onPick(o.at) }, o.id)),
           custom
@@ -2060,7 +2203,7 @@ function NewSessionPanel({ folders, agents, canPick, grants = [], onClose, onAdd
           {
             disabled: busy,
             left: jsx(AgentChip, { profile: a.profile, agent: a.agent }),
-            title: a.agent,
+            title: agentLabel(a.agent),
             hint: folder.agents[0] === a.agent ? 'last used here' : folder.agents.includes(a.agent) ? 'has worked here' : undefined,
             onClick: async () => {
               setBusy(true)
@@ -2076,6 +2219,238 @@ function NewSessionPanel({ folders, agents, canPick, grants = [], onClose, onAdd
       )
     })
   ])
+}
+
+/**
+ * Which agents the Inbox lists. `agents`: [{ agent, profile, connectionId }],
+ * every profile there is; `hidden`: agent names left out. The last agent
+ * still shown cannot be hidden. Hermes itself is not changed.
+ */
+function AgentsPanel({ agents, hidden, onToggle, onClose }) {
+  const shown = agents.filter(a => !hidden.includes(a.agent)).length
+  return jsxs('div', {
+    'data-session-inbox-agents': true,
+    style: {
+      margin: '4px 12px 6px 14px',
+      border: '1px solid var(--ui-stroke-tertiary)',
+      borderRadius: 10,
+      background: 'var(--ui-surface-secondary, transparent)',
+      overflow: 'hidden'
+    },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', gap: 6, padding: '7px 10px 5px', fontSize: 11, color: 'var(--ui-text-tertiary)' },
+        children: [
+          jsx('span', { style: { flex: 1, minWidth: 0 }, children: 'Agents in this Inbox' }),
+          jsx(RowButton, { icon: 'close', label: 'Close', onClick: onClose })
+        ]
+      }),
+      jsx('div', {
+        style: { maxHeight: 280, overflowY: 'auto' },
+        children: agents.map(a => {
+          const on = !hidden.includes(a.agent)
+          const last = on && shown <= 1
+          return jsx(
+            PickRow,
+            {
+              disabled: last,
+              left: jsx(AgentPic, { profile: a.profile, agent: a.agent, connectionId: a.connectionId, size: 20 }),
+              title: agentLabel(a.agent),
+              hint: last ? 'At least one agent stays' : on ? undefined : 'Hidden',
+              onClick: () => onToggle(a.agent),
+              right: jsx('span', {
+                'data-session-inbox-agent-on': on,
+                role: 'img',
+                'aria-label': on ? 'Shown' : 'Hidden',
+                style: { display: 'grid', placeItems: 'center', color: on ? 'var(--ui-text-primary)' : 'var(--ui-text-tertiary)' },
+                children: jsx(Codicon, { name: on ? 'pass-filled' : 'circle-large-outline', size: 16 })
+              })
+            },
+            a.agent
+          )
+        })
+      }),
+      jsx('div', {
+        style: { padding: '4px 10px 9px', fontSize: 11, color: 'var(--ui-text-tertiary)' },
+        children: 'A hidden agent keeps its sessions in Hermes. They only leave this list.'
+      })
+    ]
+  })
+}
+
+/**
+ * Select mode: replaces the search line at the top. How many are picked,
+ * All / None, Done; then one line of buttons for the picked rows. A button
+ * with nothing to act on is greyed out.
+ */
+function SelectBar({ count, total, plan, onAll, onNone, onDone, onArchive, onLater, onPin, onUnarchive }) {
+  return jsxs('div', {
+    'data-session-inbox-select': true,
+    style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 10px 8px 12px', borderBottom: '1px solid var(--ui-stroke-tertiary)' },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 34 },
+        children: [
+          jsx('span', {
+            'data-session-inbox-select-count': count,
+            style: { flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, color: 'var(--ui-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            children: count ? `${count} selected` : 'Select sessions'
+          }),
+          total > 0 ? jsx(TextButton, { label: count >= total ? 'None' : 'All', title: count >= total ? 'Select none' : 'Select all shown', onClick: count >= total ? onNone : onAll }) : null,
+          jsx(TextButton, { label: 'Done', title: 'Leave select mode (Esc)', on: true, onClick: onDone })
+        ]
+      }),
+      count === 0
+        ? jsx('div', { style: { fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: 'Click sessions to pick them. Shift-click picks a range.' })
+        : count === plan.unarchive.length
+          ? // Only archived rows picked: Unarchive is the one thing to do.
+            jsx(Pill, { size: 'lg', span: true, icon: 'discard', label: 'Unarchive', active: true, onClick: onUnarchive })
+          : jsxs('div', {
+            style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(56px, 1fr))', gap: 6 },
+            children: [
+              jsx(Pill, { size: 'tile', icon: 'archive', label: 'Archive', active: plan.archive.length > 0, disabled: !plan.archive.length, onClick: onArchive }, 'archive'),
+              jsx(Pill, { size: 'tile', icon: 'clock', label: 'Later', disabled: !plan.later.length, onClick: onLater }, 'later'),
+              jsx(Pill, { size: 'tile', icon: plan.pinTo ? 'pin' : 'pinned', label: plan.pinTo ? 'Pin' : 'Unpin', disabled: !plan.pin.length, onClick: onPin }, 'pin'),
+              plan.unarchive.length ? jsx(Pill, { size: 'tile', icon: 'discard', label: 'Unarchive', onClick: onUnarchive }, 'unarchive') : null
+            ]
+          })
+    ]
+  })
+}
+
+/**
+ * D: agents and folders fold into one line under the search. It shows who
+ * and what is picked; a click opens the filter panel. `hiddenWaiting`: rows
+ * waiting for you that the filter hides, so they are never missed.
+ */
+function FilterLine({ agents, summary, filtered, hiddenWaiting, open, onToggle, onClear }) {
+  const [hover, setHover] = useState(false)
+  const stack = agents.slice(0, 3)
+  return jsxs('div', {
+    style: { display: 'flex', alignItems: 'center', gap: 4, padding: '0 10px 6px 12px' },
+    children: [
+      jsxs('button', {
+        type: 'button',
+        'data-session-inbox-filter': filtered ? 'on' : 'off',
+        'aria-expanded': open,
+        title: open ? 'Close the filter' : 'Filter by agent or folder',
+        onClick: onToggle,
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        style: {
+          flex: 1,
+          minWidth: 0,
+          height: 30,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: stack.length ? '0 10px 0 4px' : '0 10px',
+          borderRadius: 15,
+          border: 'none',
+          cursor: 'pointer',
+          fontSize: 12.5,
+          color: filtered ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
+          background: open || hover || filtered ? 'var(--ui-control-active-background)' : 'var(--ui-control-hover-background)'
+        },
+        children: [
+          stack.length
+            ? jsx('span', {
+                style: { display: 'flex', flex: 'none' },
+                children: stack.map((a, i) =>
+                  jsx(
+                    'span',
+                    {
+                      style: { display: 'inline-grid', marginLeft: i ? -6 : 0, borderRadius: '50%', boxShadow: '0 0 0 2px var(--ui-control-active-background)' },
+                      children: jsx(AgentPic, { profile: a.profile, agent: a.agent, connectionId: a.connectionId, size: 22 })
+                    },
+                    a.agent
+                  )
+                )
+              })
+            : jsx(Codicon, { name: 'filter', size: 14 }),
+          jsx('span', {
+            'data-session-inbox-filter-text': true,
+            style: { flex: 1, minWidth: 0, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            children: summary
+          }),
+          hiddenWaiting > 0
+            ? jsx('span', {
+                'data-session-inbox-filter-waiting': hiddenWaiting,
+                title: `${hiddenWaiting} waiting for you outside this filter`,
+                style: {
+                  minWidth: 16,
+                  height: 16,
+                  padding: '0 4px',
+                  boxSizing: 'border-box',
+                  borderRadius: 8,
+                  fontSize: 10,
+                  fontWeight: 700,
+                  display: 'grid',
+                  placeItems: 'center',
+                  flex: 'none',
+                  color: '#111',
+                  background: TONE.needs
+                },
+                children: hiddenWaiting
+              })
+            : null,
+          jsx(Codicon, { name: open ? 'chevron-up' : 'chevron-down', size: 14 })
+        ]
+      }),
+      filtered ? jsx(RowButton, { icon: 'close', label: 'Clear the filter', onClick: onClear }) : null
+    ]
+  })
+}
+
+/**
+ * The filter panel under the filter line: every agent (most used first, with
+ * what waits on you) and every folder. Click to pick, click again to drop;
+ * "All" clears that half. "Show or hide agents..." opens the agents list.
+ */
+function FilterPanel({ agents, folders, pickedAgents, pickedFolders, waitingFor, measureRef, grid, onAgent, onAllAgents, onFolder, onAllFolders, onManage, onClose }) {
+  const cell = grid.size
+  const caption = text => jsx('div', { style: { padding: '8px 12px 6px', fontSize: 11, color: 'var(--ui-text-tertiary)' }, children: text })
+  return jsxs('div', {
+    'data-session-inbox-filter-panel': true,
+    style: { borderTop: '1px solid var(--ui-stroke-tertiary)', borderBottom: '1px solid var(--ui-stroke-tertiary)', marginBottom: 4, maxHeight: 380, overflowY: 'auto' },
+    children: [
+      caption('Agents'),
+      jsxs('div', {
+        'data-session-inbox-chips': 'agents',
+        ref: measureRef,
+        style: { ...filterGrid(grid), padding: '0 12px' },
+        children: [
+          jsx(TextButton, { label: 'All', title: 'All agents', cells: 1, size: cell, on: pickedAgents.length === 0, onClick: onAllAgents }, '__all'),
+          ...agents.map(a =>
+            jsx(
+              AgentFilter,
+              { agent: a.agent, profile: a.profile, connectionId: a.connectionId, size: cell, on: pickedAgents.includes(a.agent), count: waitingFor(a.agent), onClick: () => onAgent(a.agent) },
+              a.agent
+            )
+          )
+        ]
+      }),
+      folders.length ? caption('Folders') : null,
+      folders.length
+        ? jsxs('div', {
+            'data-session-inbox-chips': 'folders',
+            style: { ...filterGrid(grid), padding: '0 12px' },
+            children: [
+              jsx(TextButton, { label: 'All', title: 'All folders', cells: 1, size: cell, on: pickedFolders.length === 0, onClick: onAllFolders }, '__all'),
+              ...folders.map(f => jsx(FolderFilter, { folder: f, size: cell, on: pickedFolders.includes(f.path), onClick: () => onFolder(f.path) }, f.path))
+            ]
+          })
+        : null,
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px 8px' },
+        children: [
+          jsx('span', { style: { flex: 1 } }),
+          jsx(TextButton, { label: 'Show or hide agents…', title: 'Choose which agents this Inbox lists', onClick: onManage }),
+          jsx(TextButton, { label: 'Done', on: true, onClick: onClose })
+        ]
+      })
+    ]
+  })
 }
 
 function InboxPane({ page = false }) {
@@ -2094,9 +2469,8 @@ function InboxPane({ page = false }) {
   const [confirm, setConfirm] = useState(null) // { label, rows } waiting for a yes
   const [pinOverrides, setPinOverrides] = useState({})
   const [newOpen, setNewOpen] = useState(false)
-  const [allFolders, setAllFolders] = useState(false)
   const [refreshing, setRefreshing] = useState(false) // the Refresh button's spin
-  const [filterEl, setFilterEl] = useState(null) // the agent row, measured for the folder line
+  const [filterEl, setFilterEl] = useState(null) // the agents grid of the filter panel, measured for its cells
   const [filterWidth, setFilterWidth] = useState(0)
   useEffect(() => {
     if (!filterEl || typeof ResizeObserver === 'undefined') return undefined
@@ -2107,7 +2481,11 @@ function InboxPane({ page = false }) {
     return () => ro.disconnect()
   }, [filterEl])
   const [selectedKey, setSelectedKey] = useState(null) // the clicked row: its big buttons show
-  const [laterRow, setLaterRow] = useState(null) // the row whose Later sheet is open
+  const [laterRows, setLaterRows] = useState(null) // the rows whose Later sheet is open
+  const [picking, setPicking] = useState(false) // select mode: a click picks a row
+  const [picked, setPicked] = useState([]) // keys picked in select mode
+  const [anchor, setAnchor] = useState(null) // the last picked key: a shift-click range starts here
+  const [filterView, setFilterView] = useState(null) // under the filter line: null, 'filter' (the panel) or 'agents' (show/hide list)
   const [toast, setToast] = useState(null) // { id, text, undo }
   const [now, setNow] = useState(Date.now())
 
@@ -2145,10 +2523,13 @@ function InboxPane({ page = false }) {
     () => buildRows(results, { read, focusedKey, pinOverrides, scheduled: scheduledMap, settled: settledMap, nowMs: now }),
     [results, read, focusedKey, pinOverrides, scheduledMap, settledMap, now]
   )
-  // buildRows already leaves out what is archived here.
-  const rows = listed
+  // buildRows already leaves out what is archived here. Agents hidden from
+  // the Inbox are left out of every list (Hermes keeps their sessions).
+  const hidden = prefs.hidden || []
+  const rows = useMemo(() => withoutHidden(listed, hidden), [listed, hidden])
   // A record whose session is listed again is spent (see settledBack): never twice.
-  const settled = useMemo(() => settledRows(settledMap, new Set(listed.map(r => r.key))), [settledMap, listed])
+  const settledAll = useMemo(() => settledRows(settledMap, new Set(listed.map(r => r.key))), [settledMap, listed])
+  const settled = useMemo(() => withoutHidden(settledAll, hidden), [settledAll, hidden])
 
   // You worked in a session archived here: it is back in the list as it is.
   // A session an older version archived in Hermes and that was un-archived
@@ -2179,7 +2560,7 @@ function InboxPane({ page = false }) {
   // Keep the read map small once real data is in.
   useEffect(() => {
     if (!q.data || !q.data.every(r => r.ok)) return
-    const keys = new Set(rows.map(r => r.key))
+    const keys = new Set(listed.map(r => r.key))
     const pruned = pruneReadState($read.get(), keys)
     if (Object.keys(pruned.ids).length !== Object.keys($read.get().ids).length) saveRead(pruned)
   }, [q.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -2187,11 +2568,15 @@ function InboxPane({ page = false }) {
   const agentsPresent = useMemo(() => {
     const names = []
     for (const r of results) {
-      const a = agentName(r.profile)
+      const a = agentKey(r.profile, r.route)
       if (!names.some(n => n.agent === a)) names.push({ agent: a, profile: r.profile, connectionId: r.route?.connectionId || 'local' })
     }
     return names
   }, [results])
+  const agentsShown = useMemo(
+    () => agentOrder(agentsPresent.filter(a => !hidden.includes(a.agent)), listed, Date.now()),
+    [agentsPresent, hidden, listed]
+  )
 
   const folderList = useMemo(() => collectFolders([...rows, ...settled], addedFolders), [rows, settled, addedFolders])
   // Folder pictures: read through ctx.files, only inside folders the user
@@ -2211,7 +2596,7 @@ function InboxPane({ page = false }) {
     () =>
       results
         .filter(r => r.route)
-        .map(r => ({ agent: agentName(r.profile), profile: r.profile, route: r.route }))
+        .map(r => ({ agent: agentKey(r.profile, r.route), profile: r.profile, route: r.route }))
         .filter((a, i, all) => all.findIndex(b => b.agent === a.agent) === i),
     [results]
   )
@@ -2220,10 +2605,76 @@ function InboxPane({ page = false }) {
   const visibleSettled = filterRows(settled, { agents: prefs.agents, folders: prefs.folders, query })
   const shelves = groupShelves(visible, { doneSince, settled: visibleSettled })
   const shelf = id => shelves.find(sh => sh.id === id)?.rows || []
-  const unavailable = results.filter(r => !r.ok)
+  const unavailable = results.filter(r => !r.ok && !hidden.includes(agentKey(r.profile, r.route)))
   const waitingFor = agent => rows.filter(r => r.agent === agent && (r.status === 'needs' || r.due)).length
 
-  const open = async row => {
+  // ---- select mode ----------------------------------------------------------
+  // Rows on screen, top to bottom: Ready, then the open bottom group as far
+  // as it is shown. Shift-click ranges and "All" work on these.
+  const openShelf = DOCK_IDS.find(id => prefs.dockOpen === id) || null
+  const shownIn = id => {
+    const list = shelf(id)
+    return id === 'earlier' || id === 'settled' ? list.slice(0, limits[id]) : list
+  }
+  const shownRows = q.isLoading ? [] : [...shelf('ready'), ...(openShelf ? shownIn(openShelf) : [])]
+  const pickedSet = new Set(picked)
+  const pickedRows = shownRows.filter(r => pickedSet.has(r.key))
+  const plan = bulkPlan(pickedRows)
+
+  const endPick = () => {
+    setPicking(false)
+    setPicked([])
+    setAnchor(null)
+  }
+
+  const beginPick = () => {
+    setPicking(true)
+    setSelectedKey(null)
+    setNewOpen(false)
+    setFilterView(null)
+  }
+
+  // Click toggles one row; shift-click adds the range from the last pick (or
+  // from the clicked row, outside select mode). Shift, Cmd or Ctrl on a row
+  // starts select mode.
+  const pickRow = (row, e) => {
+    if (e?.shiftKey) {
+      const from = anchor ?? (picking ? null : selectedKey)
+      const keys = rangeKeys(shownRows.map(r => r.key), from, row.key)
+      setPicked(p => [...new Set([...(picking ? p : []), ...keys])])
+    } else {
+      setPicked(p => {
+        const cur = picking ? p : []
+        return cur.includes(row.key) ? cur.filter(k => k !== row.key) : [...cur, row.key]
+      })
+    }
+    setAnchor(row.key)
+    if (!picking) beginPick()
+  }
+
+  const startPick = row => {
+    beginPick()
+    setPicked(row ? [row.key] : [])
+    setAnchor(row ? row.key : null)
+  }
+
+  // Esc leaves select mode, or closes the filter panel.
+  useEffect(() => {
+    if ((!picking && !filterView) || typeof window === 'undefined') return undefined
+    const onKey = e => {
+      if (e.key !== 'Escape') return
+      if (picking) endPick()
+      else setFilterView(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [picking, filterView]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const open = async (row, e) => {
+    if (picking || e?.shiftKey || e?.metaKey || e?.ctrlKey) {
+      pickRow(row, e)
+      return
+    }
     setSelectedKey(row.key)
     saveRead(markRowsRead($read.get(), [row], Date.now()))
     try {
@@ -2266,16 +2717,65 @@ function InboxPane({ page = false }) {
     if (list.length === 1 && list[0].key in $settled.get()) showToast('Archived', () => unsettle(list[0]))
   }
 
-  // Later: park the session until a date. Same session in Hermes; only the date is kept here.
-  const later = (row, at) => {
+  // Later: park sessions until a date. Same sessions in Hermes; only the date is kept here.
+  const later = (list, at) => {
     const before = $scheduled.get()
-    const prev = before[row.key]
-    saveScheduled(addScheduled(before, row, at, Date.now()))
-    setLaterRow(null)
-    setSelectedKey(k => (k === row.key ? null : k))
-    showToast(`Back to you ${formatWhen(at, Date.now())}`, () =>
-      saveScheduled(prev ? { ...$scheduled.get(), [row.key]: prev } : removeScheduled($scheduled.get(), [row.key]))
-    )
+    const t = Date.now()
+    let next = before
+    for (const r of list) next = addScheduled(next, r, at, t)
+    saveScheduled(next)
+    setLaterRows(null)
+    setSelectedKey(k => (list.some(r => r.key === k) ? null : k))
+    if (picking) endPick()
+    const when = formatWhen(at, t)
+    showToast(list.length === 1 ? `Back to you ${when}` : `${list.length} back to you ${when}`, () => {
+      const cur = { ...$scheduled.get() }
+      for (const r of list) {
+        if (before[r.key]) cur[r.key] = before[r.key]
+        else delete cur[r.key]
+      }
+      saveScheduled(cur)
+    })
+  }
+
+  // The select bar's buttons. Rows that cannot take the action are skipped.
+  const bulkArchive = async () => {
+    const list = plan.archive
+    if (!list.length) return
+    const prevSched = $scheduled.get()
+    const parkedKeys = list.map(r => r.key).filter(k => k in prevSched)
+    const skipped = pickedRows.length - list.length
+    await settle(list)
+    endPick()
+    showToast(`Archived ${list.length}${skipped ? ` · ${skipped} skipped` : ''}`, () => {
+      saveSettled(removeSettled($settled.get(), list.map(r => r.key)))
+      if (parkedKeys.length) saveScheduled({ ...$scheduled.get(), ...Object.fromEntries(parkedKeys.map(k => [k, prevSched[k]])) })
+    })
+  }
+
+  const bulkLater = () => {
+    if (plan.later.length) setLaterRows(plan.later)
+  }
+
+  const setPins = (list, to) => {
+    for (const r of list) host.sessions.pin(r.id, to)
+    setPinOverrides(p => ({ ...p, ...Object.fromEntries(list.map(r => [r.key, to])) }))
+  }
+
+  const bulkPin = () => {
+    const { pin: list, pinTo } = plan
+    if (!list.length) return
+    setPins(list, pinTo)
+    endPick()
+    showToast(`${pinTo ? 'Pinned' : 'Unpinned'} ${list.length}`, () => setPins(list, !pinTo))
+  }
+
+  const bulkUnarchive = async () => {
+    const list = plan.unarchive
+    if (!list.length) return
+    endPick()
+    for (const r of list) await unsettle(r)
+    showToast(list.length === 1 ? 'Unarchived' : `Unarchived ${list.length}`)
   }
 
   // "Back to me now": the date is today, so it is due at once.
@@ -2349,7 +2849,7 @@ function InboxPane({ page = false }) {
       saveFolders(markFolderUsed($folders.get(), folderPath, agent.agent, Date.now()))
       setNewOpen(false)
     } catch (e) {
-      host.notifyError?.(e, `Inbox: could not start ${agent.agent} in ${folderName(folderPath)}. Opened a plain new chat instead; pick the folder there.`)
+      host.notifyError?.(e, `Inbox: could not start ${agentLabel(agent.agent)} in ${folderName(folderPath)}. Opened a plain new chat instead; pick the folder there.`)
       try {
         await host.newChat?.(agent.route.targetProfile || agent.route.profile)
       } catch {
@@ -2384,6 +2884,11 @@ function InboxPane({ page = false }) {
     savePrefs({ agents: [...cur] })
   }
 
+  const toggleHiddenAgent = agent => {
+    const patch = toggleHidden($prefs.get(), agent, agentsPresent.map(a => a.agent))
+    if (patch) savePrefs(patch)
+  }
+
   const toggleFolder = path => {
     const cur = new Set($prefs.get().folders)
     cur.has(path) ? cur.delete(path) : cur.add(path)
@@ -2398,62 +2903,60 @@ function InboxPane({ page = false }) {
         style: { flex: 1, minWidth: 0 },
         children: jsx(SearchField, { placeholder: 'Search sessions', value: query, onChange: setQuery, variant: 'box', 'aria-label': 'Search sessions' })
       }),
-      jsx(IconButton, { icon: 'add', label: 'New session', onClick: () => setNewOpen(o => !o), active: newOpen }),
+      jsx(IconButton, {
+        icon: 'add',
+        label: 'New session',
+        onClick: () => {
+          setNewOpen(o => !o)
+          setFilterView(null)
+        },
+        active: newOpen
+      }),
       jsx(IconButton, { icon: 'refresh', label: refreshing ? 'Refreshing' : 'Refresh', busy: refreshing, onClick: refreshNow })
     ]
   })
 
-  // One grid for both rows: a column per agent (plus "All"), sized to the panel.
-  const grid = filterLayout(filterWidth, agentsPresent.length + 1)
-  const cell = grid.size
-  const agentRow = jsxs('div', {
-    'data-session-inbox-chips': 'agents',
-    ref: setFilterEl,
-    style: { ...filterGrid(grid), padding: '2px 12px 6px' },
-    children: [
-      jsx(TextButton, { label: 'All', title: 'All agents', cells: 1, size: cell, on: prefs.agents.length === 0, onClick: () => savePrefs({ agents: [] }) }, '__all'),
-      ...agentsPresent.map(a =>
-        jsx(AgentFilter, { agent: a.agent, profile: a.profile, size: cell, on: prefs.agents.includes(a.agent), count: waitingFor(a.agent), onClick: () => toggleAgent(a.agent) }, a.agent)
-      )
-    ]
-  })
-
-  // Folder badges: picked ones first, then the newest; the rest behind "+N".
+  // D: agents and folders fold into one filter line; a click opens the
+  // panel with every agent and folder (one grid, sized to the panel).
+  const grid = filterLayout(filterWidth, agentsShown.length + 1)
+  const pickedAgentList = agentsShown.filter(a => prefs.agents.includes(a.agent))
   const chipFolders = folderList.filter(f => f.count > 0)
-  const ordered = [
-    ...chipFolders.filter(f => prefs.folders.includes(f.path)),
-    ...chipFolders.filter(f => !prefs.folders.includes(f.path))
-  ]
-  // One line under the agents, the last cell is "+N".
-  const slots = folderSlots(ordered, grid.cols, allFolders)
-  const foldersRow = chipFolders.length
-    ? jsxs('div', {
-        'data-session-inbox-chips': 'folders',
-        style: { ...filterGrid(grid), padding: '0 12px 6px' },
-        children: [
-          ...slots.shown.map(f => jsx(FolderFilter, { folder: f, size: cell, on: prefs.folders.includes(f.path), onClick: () => toggleFolder(f.path) }, f.path)),
-          slots.toggle === 'more'
-            ? jsx(TextButton, { label: `+${slots.hidden}`, title: `${slots.hidden} more folders`, cells: 1, size: cell, onClick: () => setAllFolders(true) }, '__more')
-            : slots.toggle === 'fewer'
-              ? jsx(TextButton, { label: 'Fewer', cells: 2, size: cell, onClick: () => setAllFolders(false) }, '__more')
-              : null
-        ]
-      })
-    : null
-  const folderCaption = prefs.folders.length
-    ? jsxs('div', {
-        'data-session-inbox-caption': true,
-        style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 6px', fontSize: 12.5, color: 'var(--ui-text-secondary)', minWidth: 0 },
-        children: [
-          jsx('span', {
-            title: prefs.folders.map(folderDisplay).join('\n'),
-            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-            children: prefs.folders.map(folderName).join(', ')
-          }),
-          jsx(TextButton, { label: 'Clear', onClick: () => savePrefs({ folders: [] }) })
-        ]
-      })
-    : null
+  const pickedFolderNames = prefs.folders.map(folderName)
+  const filtered = prefs.agents.length > 0 || prefs.folders.length > 0
+  // Waiting for you (a question, an approval or a due date) but hidden by
+  // the filter: counted on the line, so it is never missed.
+  const isWaiting = r => r.status === 'needs' || r.due
+  const hiddenWaiting = filtered ? rows.filter(isWaiting).length - filterRows(rows, { agents: prefs.agents, folders: prefs.folders }).filter(isWaiting).length : 0
+  const filterLine = jsx(FilterLine, {
+    agents: pickedAgentList,
+    summary: filterSummary(pickedAgentList.map(a => agentLabel(a.agent)), pickedFolderNames),
+    filtered,
+    hiddenWaiting,
+    open: filterView !== null,
+    onToggle: () => {
+      setFilterView(v => (v ? null : 'filter'))
+      setNewOpen(false)
+    },
+    onClear: () => savePrefs({ agents: [], folders: [] })
+  })
+  const filterPanel =
+    filterView === 'filter'
+      ? jsx(FilterPanel, {
+          agents: agentsShown,
+          folders: chipFolders,
+          pickedAgents: prefs.agents,
+          pickedFolders: prefs.folders,
+          waitingFor,
+          measureRef: setFilterEl,
+          grid,
+          onAgent: toggleAgent,
+          onAllAgents: () => savePrefs({ agents: [] }),
+          onFolder: toggleFolder,
+          onAllFolders: () => savePrefs({ folders: [] }),
+          onManage: () => setFilterView('agents'),
+          onClose: () => setFilterView(null)
+        })
+      : null
 
   const newPanel = newOpen
     ? jsx(NewSessionPanel, {
@@ -2469,15 +2972,35 @@ function InboxPane({ page = false }) {
       })
     : null
 
+  const agentsPanel =
+    filterView === 'agents'
+      ? jsx(AgentsPanel, { agents: agentsPresent, hidden, onToggle: toggleHiddenAgent, onClose: () => setFilterView('filter') })
+      : null
+
+  const selectBar = picking
+    ? jsx(SelectBar, {
+        count: pickedRows.length,
+        total: shownRows.length,
+        plan,
+        onAll: () => setPicked(shownRows.map(r => r.key)),
+        onNone: () => setPicked([]),
+        onDone: endPick,
+        onArchive: bulkArchive,
+        onLater: bulkLater,
+        onPin: bulkPin,
+        onUnarchive: bulkUnarchive
+      })
+    : null
+
   const notes = []
   if (unavailable.length) {
     notes.push(
       jsx(
         'div',
         {
-          title: unavailable.map(u => `${agentName(u.profile)}: ${u.error}`).join('\n'),
+          title: unavailable.map(u => `${agentLabel(agentKey(u.profile, u.route))}: ${u.error}`).join('\n'),
           style: { padding: '2px 14px 6px', fontSize: 11, color: 'var(--ui-text-tertiary)' },
-          children: unavailable.map(u => `${agentName(u.profile)}: unavailable`).join(' · ')
+          children: unavailable.map(u => `${agentLabel(agentKey(u.profile, u.route))}: unavailable`).join(' · ')
         },
         'unavail'
       )
@@ -2495,13 +3018,16 @@ function InboxPane({ page = false }) {
         focused: focusedKey === row.key,
         canSettleRow: canSettle(row),
         selected: selectedKey === row.key,
+        picking,
+        picked: pickedSet.has(row.key),
         onOpen: open,
         onPin: pin,
         onSettle: settleRows,
         onUnsettle: unsettle,
-        onLater: setLaterRow,
+        onLater: r => setLaterRows([r]),
         onWake: wake,
-        onClearDate: unschedule
+        onClearDate: unschedule,
+        onStartPick: startPick
       },
       row.key
     )
@@ -2524,17 +3050,23 @@ function InboxPane({ page = false }) {
         'div',
         {
           'data-session-inbox-shelf': 'ready',
-          style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, padding: '0 12px', fontSize: 13, color: 'var(--ui-text-secondary)' },
+          style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, padding: '0 12px 0 8px', fontSize: 13, color: 'var(--ui-text-secondary)' },
           children: [
-            jsx('span', { children: 'Ready for you' }),
+            // Select sits in the rows' icon column, right above the checks it
+            // turns on, so you can go straight down the list picking.
+            jsx(IconButton, { icon: 'checklist', label: picking ? 'Done selecting' : 'Select', size: 24, active: picking, onClick: () => (picking ? endPick() : startPick(null)) }),
+            jsx('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: 'Ready for you' }),
             jsx('span', { style: { color: 'var(--ui-text-tertiary)' }, children: ready.length }),
-            doneTargets.length > 0
+            !picking && doneTargets.length > 0
               ? jsx('span', {
-                  style: { marginLeft: 'auto', display: 'inline-flex' },
+                  style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' },
+                  // Short text so it fits next to Select in a narrow sidebar;
+                  // the tooltip and screen readers get the whole label.
                   children: jsx(Pill, {
                     size: 'md',
                     icon: 'archive',
                     label: `Archive ${doneTargets.length} done`,
+                    text: `${doneTargets.length} done`,
                     onClick: () => askSettleAll('Done', doneTargets)
                   })
                 })
@@ -2637,11 +3169,12 @@ function InboxPane({ page = false }) {
       ...(page ? { maxWidth: 720 } : {})
     },
     children: [
-      topBar,
+      // Select mode: the select bar takes the search line's place at the top.
+      selectBar || topBar,
+      picking ? null : filterLine,
       newPanel,
-      agentRow,
-      foldersRow,
-      folderCaption,
+      filterPanel,
+      agentsPanel,
       ...notes,
       // The work area takes all the room that is left, so the bottom block
       // stays at the bottom however few sessions are waiting.
@@ -2649,7 +3182,7 @@ function InboxPane({ page = false }) {
       dock,
       confirmDialog,
       toast ? jsx(Toast, { text: toast.text, onUndo: toast.undo, onClose: () => setToast(null) }) : null,
-      laterRow ? jsx(LaterSheet, { row: laterRow, now, onPick: at => later(laterRow, at), onClose: () => setLaterRow(null) }) : null
+      laterRows ? jsx(LaterSheet, { count: laterRows.length, now, onPick: at => later(laterRows, at), onClose: () => setLaterRows(null) }) : null
     ]
   })
 

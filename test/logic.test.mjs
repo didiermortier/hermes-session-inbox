@@ -973,3 +973,94 @@ test('fetchAll asks subagent.roster per profile and survives a backend without i
   assert.equal(def.ok, true)
   assert.equal(def.work, null)
 })
+
+test('rangeKeys: shift-click picks from the anchor to the row, either way', () => {
+  const order = ['a', 'b', 'c', 'd', 'e']
+  assert.deepEqual(L.rangeKeys(order, 'b', 'd'), ['b', 'c', 'd'])
+  assert.deepEqual(L.rangeKeys(order, 'd', 'b'), ['b', 'c', 'd'])
+  assert.deepEqual(L.rangeKeys(order, 'c', 'c'), ['c'])
+  assert.deepEqual(L.rangeKeys(order, null, 'c'), ['c'], 'no anchor: just the row')
+  assert.deepEqual(L.rangeKeys(order, 'gone', 'c'), ['c'], 'anchor no longer shown: just the row')
+  assert.deepEqual(L.rangeKeys(order, 'a', 'gone'), [], 'row not shown: nothing')
+})
+
+test('canLater: not while working, waiting for you or archived', () => {
+  assert.equal(L.canLater({ status: 'idle' }), true)
+  assert.equal(L.canLater({ status: 'scheduled' }), true)
+  assert.equal(L.canLater({ status: 'working' }), false)
+  assert.equal(L.canLater({ status: 'needs' }), false)
+  assert.equal(L.canLater({ status: 'settled', settled: true }), false)
+  assert.equal(L.canLater(null), false)
+})
+
+test('bulkPlan: each button acts on the picked rows it can; Pin pins unless all are pinned', () => {
+  const r = (key, status, extra = {}) => ({ key, status, pinned: false, ...extra })
+  const idle = r('a', 'idle')
+  const pinned = r('b', 'unread', { pinned: true })
+  const working = r('c', 'working')
+  const needs = r('d', 'needs')
+  const old = r('e', 'settled', { settled: true })
+  const plan = L.bulkPlan([idle, pinned, working, needs, old])
+  assert.deepEqual(plan.archive.map(x => x.key), ['a', 'b'], 'pinned may be archived on purpose; working and needs not')
+  assert.deepEqual(plan.later.map(x => x.key), ['a', 'b'])
+  assert.equal(plan.pinTo, true)
+  assert.deepEqual(plan.pin.map(x => x.key), ['a', 'c', 'd'], 'only rows whose pin changes')
+  assert.deepEqual(plan.unarchive.map(x => x.key), ['e'])
+  const allPinned = L.bulkPlan([pinned, r('f', 'idle', { pinned: true })])
+  assert.equal(allPinned.pinTo, false, 'all pinned: the button unpins')
+  assert.deepEqual(allPinned.pin.map(x => x.key), ['b', 'f'])
+  const none = L.bulkPlan([])
+  assert.deepEqual([none.archive, none.later, none.pin, none.unarchive], [[], [], [], []])
+})
+
+test('hidden agents: their rows leave the list; the last agent shown stays', () => {
+  const rows = [{ key: 1, agent: 'dev' }, { key: 2, agent: 'ops' }, { key: 3, agent: 'hermes' }]
+  assert.deepEqual(L.withoutHidden(rows, ['ops']).map(r => r.key), [1, 3])
+  assert.equal(L.withoutHidden(rows, []), rows)
+  const present = ['hermes', 'dev', 'ops']
+  assert.deepEqual(L.toggleHidden({ hidden: [], agents: ['ops', 'dev'] }, 'ops', present), { hidden: ['ops'], agents: ['dev'] }, 'hiding also drops it from the agent filter')
+  assert.deepEqual(L.toggleHidden({ hidden: ['ops'], agents: [] }, 'ops', present), { hidden: [] }, 'show it again')
+  assert.equal(L.toggleHidden({ hidden: ['ops', 'dev'], agents: [] }, 'hermes', present), null, 'never hide the last one')
+})
+
+test('agentKey: a profile on another connection is its own agent', () => {
+  assert.equal(L.agentKey('default', { mode: 'local', connectionId: 'local' }), 'hermes')
+  assert.equal(L.agentKey('ops', { mode: 'local', connectionId: 'local' }), 'ops')
+  assert.equal(L.agentKey('default', { mode: 'remote', connectionId: 'faro' }), 'hermes@faro')
+  assert.equal(L.agentKey('ops', undefined), 'ops')
+  assert.equal(L.agentLabel('hermes@faro'), 'hermes · faro')
+  assert.equal(L.agentLabel('dev'), 'dev')
+})
+
+test('buildRows: same profile name on two connections gives two agents', () => {
+  const s = (id, extra = {}) => ({ id, title: id, message_count: 3, source: 'desktop', last_active: 1000, started_at: 900, ...extra })
+  const rows = L.buildRows(
+    [
+      { ok: true, profile: 'default', route: { connectionId: 'local', mode: 'local', profile: 'default' }, sessions: [s('a')], live: [], work: [] },
+      { ok: true, profile: 'default', route: { connectionId: 'faro', mode: 'remote', profile: 'default' }, sessions: [s('b')], live: [], work: [] }
+    ],
+    { read: { since: 0, ids: {} }, settled: {}, scheduled: {} }
+  )
+  assert.deepEqual(rows.map(r => r.agent).sort(), ['hermes', 'hermes@faro'])
+  assert.deepEqual(L.filterRows(rows, { agents: ['hermes'] }).map(r => r.id), ['a'])
+  assert.deepEqual(L.filterRows(rows, { query: 'faro' }).map(r => r.id), ['b'], 'search finds the connection name')
+})
+
+test('filterSummary: short words for the filter line', () => {
+  assert.equal(L.filterSummary([], []), 'All agents and folders')
+  assert.equal(L.filterSummary(['ops'], []), 'ops')
+  assert.equal(L.filterSummary(['hermes', 'ops'], ['Mar']), 'hermes, ops · Mar')
+  assert.equal(L.filterSummary(['a', 'b', 'c'], ['x', 'y', 'z']), '3 agents · 3 folders')
+  assert.equal(L.filterSummary([], ['Mar']), 'Mar')
+})
+
+test('agentOrder: most used in the last week first', () => {
+  const now = 10 * 86_400_000
+  const old = now - 20 * 86_400_000
+  const rows = [
+    { agent: 'ops', lastActive: now }, { agent: 'ops', lastActive: now }, { agent: 'dev', lastActive: now },
+    { agent: 'hermes', lastActive: old }, { agent: 'hermes', lastActive: old }, { agent: 'hermes', lastActive: old }
+  ]
+  const order = L.agentOrder([{ agent: 'hermes' }, { agent: 'dev' }, { agent: 'zed' }, { agent: 'ops' }, { agent: 'amy' }], rows, now).map(a => a.agent)
+  assert.deepEqual(order, ['ops', 'dev', 'hermes', 'amy', 'zed'])
+})

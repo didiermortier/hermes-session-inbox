@@ -17,6 +17,9 @@ Hermes Desktop groups chats by agent. If you run several profiles (say one for w
 - Each row shows a status icon, the title, the age, the project folder and the agent's picture.
 - **Archive, Later and Pin** are labelled buttons that share the row's width (46 px tall, no hover needed, so they work on a touch screen).
 - **Later** parks a session until a date you choose. It comes back to the top when the date arrives.
+- **Select** several sessions and Archive, Later or Pin them in one go.
+- **One filter line** under the search: agents and folders in one place, opened with a click.
+- **Show or hide agents:** leave a profile out of the list.
 - **New session** starts a chat in any folder with the agent you pick.
 - **Folder pictures:** drop a `folder-icon.png` in a project folder, let the Inbox read that folder once, and the row shows it instead of two coloured letters.
 
@@ -84,11 +87,32 @@ The header has search, new session and refresh (the refresh icon spins until the
 - **Clear reminder** on a due row (and in the right-click menu of a due or scheduled row) drops the date by hand. The session is a normal one again.
 - Every Later shows a short message with **Undo**. A single Archive does too.
 
+## Select several at once
+
+- **Select** (the checklist button at the start of the **Ready for you** header, right above the rows) turns the search line into a select bar. Click it again to leave. Each row shows a round check; a click picks it (it does not open the session). **Shift-click** picks everything from the last pick to that row. **All** picks every row on screen (Ready for you plus the open bottom group), **None** clears, **Done** or **Esc** leaves.
+- **Shift-click, Cmd-click or Ctrl-click** a row also starts select mode, from anywhere. Shift-click right after clicking a row picks the range from that row. Right-click a row for **Select...** too.
+- The select bar's buttons sit at the top: **Archive**, **Later**, **Pin** (or **Unpin** when every picked row is pinned). Each one skips the rows it cannot take (Archive and Later skip sessions that are working or waiting for you) and greys out when none are left. With only archived rows picked, the bar shows **Unarchive**.
+- Each bulk action shows a short message with **Undo**, and leaves select mode.
+
+## Filter line
+
+- One line under the search shows what you filter on: "All agents and folders", "hermes, ops", "3 agents · Mar". The pictures of the agents you picked sit at its start.
+- Click it to open the filter panel: every agent (most used in the last week first, with a small number for what waits on you) and every folder. Click to pick, click again to drop, **All** clears that half. **Done** or **Esc** closes it, the **x** next to the line clears the whole filter.
+- Something waiting for you that the filter hides is counted on the line, so you never miss it.
+- An agent on another machine is its own agent, named "profile · connection" (for example "hermes · faro"), even when its profile has the same name as one of yours.
+
+## Show or hide agents
+
+- **Show or hide agents...** at the foot of the filter panel opens a list of every profile. Click one to hide it from the Inbox, click again to show it.
+- A hidden agent's sessions leave every group (Archived too) and the filter panel, and its folders leave the panel if no other agent uses them. Its errors are not shown either.
+- Hermes is not changed: the sessions stay in your Chats list and the agent can still be picked for a **New session**. The last agent shown cannot be hidden.
+- Remembered in plugin storage.
+
 ## Folders and new sessions
 
 Every row shows a small folder tag next to the agent. The folder is the session's git repo root (so a worktree session counts under its project), else its working directory. Folders are shared by all agents, like projects in T3 Code.
 
-- **Folder chips** under the agent chips filter the list by folder. Agents and folders share one grid: a column per agent (plus All), edge to edge, sized to the panel (it fits a 262 px sidebar), so each folder sits under an agent. The folders take one line: picked ones first, then the newest, and the last cell is "+N" for the rest (click it for all, "Fewer" to fold back). They combine with the agent chips and search. The search also matches folder paths.
+- **Folders** in the filter panel filter the list by folder, newest first. They combine with the agents and search. The search also matches folder paths.
 - **Plus button** in the header starts a new session: **1. choose a folder, 2. choose the agent.**
   - The folder list is every folder any agent has worked in, newest first, plus the ones you added.
   - **Add a folder...** opens the system folder picker in the desktop app (the plugin keeps only the path, not access to the folder). The web app has no system picker, so there you type the folder's path. Added folders with no sessions can be removed again with the bin icon.
@@ -103,7 +127,7 @@ Archive is the Inbox's own: an archived session sits under **Archived** here and
 
 - Click a row to open it. The clicked row also shows labelled, finger-sized buttons under it, on one line across the row: **Archive**, **Later**, **Pin** / **Unpin**. A scheduled row adds **Back to me now** on its own line above them, a due row **Clear reminder**; archived rows show **Unarchive**. Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
 - A single click on Archive works on any session that is not running or waiting for you, even a pinned one or the one that is open. **Archive all** is stricter: it also skips pinned and the open session.
-- **Archive N done** in the Ready for you header and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
+- **Archive N done** in the Ready for you header (the button reads "N done" with the archive icon, to fit next to Select) and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
 - Archived rows have an **Unarchive** button. Click an archived row to open it.
 - Archive is not offered for sessions that are working or waiting for you.
 - **Work in an archived session and it comes back.** Activity more than a minute after you archived it brings it back, with a short "back from Archived" message, and it lands under Working or Ready for you like any other session.
@@ -147,7 +171,7 @@ Everything the plugin does, so you can judge it before you install:
 - **Reads** your session list (titles, previews, times, status) for every profile, through the Desktop plugin SDK. It reads nothing else about a session.
 - **Writes to Hermes:** pin and unpin, and start a new session. Unarchive of a session that version 1.0.7 or older archived in Hermes calls Hermes' own `session.archive` (and opens that session first when Desktop needs it).
 - **Reads files:** only the `folder-icon.*` picture in a project folder or its two parents, through the SDK's `ctx.files`, and only inside folders you granted with **Project pictures...**. The folder picker for a new session keeps only the path and gives its access back at once. Nothing is written to your folders.
-- **Stores locally** (plugin storage): which sessions you marked read, pinned, archived or parked with Later, and cached folder pictures.
+- **Stores locally** (plugin storage): which sessions you marked read, pinned, archived or parked with Later, which agents you hid, and cached folder pictures.
 - **No network** to any third party, no telemetry, no credentials, no shell commands, no background process, and no self-updater. Updates come only through `hermes plugins update`.
 - **SDK only:** no raw Desktop bridge and no REST calls.
 
