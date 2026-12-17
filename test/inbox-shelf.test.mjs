@@ -53,6 +53,13 @@ test('inboxParts: the area before " · " is the badge, the rest the title', () =
   assert.deepEqual(L.inboxParts(''), { area: '', title: 'Scheduled job' })
 })
 
+test('plainPreview: the second line drops Markdown marks', () => {
+  assert.equal(L.plainPreview('**Do** Answer Elena, `cron` job'), 'Do Answer Elena, cron job')
+  assert.equal(L.plainPreview('## Summary\n\n__two__  lines'), 'Summary two lines')
+  assert.equal(L.plainPreview('snake_case stays'), 'snake_case stays')
+  assert.equal(L.plainPreview(null), '')
+})
+
 test('isListable: a cron run shows only when core filed it into its Inbox', () => {
   const inbox = L.inboxMap([item('c1', 5)])
   assert.equal(L.isListable(run('c1', 5)), false, 'no inbox: still hidden')

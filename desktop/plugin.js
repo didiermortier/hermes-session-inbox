@@ -417,6 +417,11 @@ export function inboxParts(jobName) {
   return { area: name.slice(0, at).trim(), title: name.slice(at + INBOX_AREA_SEP.length).trim() }
 }
 
+/** A result's first line without Markdown marks ("**Do** answer" -> "Do answer"). */
+export function plainPreview(text) {
+  return String(text || '').replace(/\*\*|__|`/g, '').replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim()
+}
+
 /** `inbox.list` items as a Map of session id -> item; junk dropped. */
 export function inboxMap(items) {
   const m = new Map()
@@ -523,7 +528,7 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
         route: r.route,
         folder: folderOf(s),
         title: inbox ? String(item.job_name || '').trim() || 'Scheduled job' : String(s.title || s.preview || 'Untitled').trim() || 'Untitled',
-        preview: inbox ? String(item.preview || '') : String(s.preview || ''),
+        preview: inbox ? plainPreview(item.preview) : String(s.preview || ''),
         inbox,
         lastActive,
         source: s.source || '',
@@ -1026,6 +1031,7 @@ export const _internals = {
   inboxParts,
   inboxMap,
   inboxStandIn,
+  plainPreview,
   deliveredLabel,
   markInboxRead,
   isRunningElsewhere,
