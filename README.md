@@ -33,6 +33,8 @@ It reads your sessions through the public Desktop plugin SDK. It writes only fou
 
 Needs **Hermes Desktop 0.23.6 or newer** (redesigned or classic shell).
 
+The **Inbox** group shows Hermes' own Inbox for scheduled jobs, which is in Hermes 0.23.5 and newer, so nothing else needs installing. An agent running an older Hermes (on another machine, say) shows no Inbox items; the rest of the plugin works as usual.
+
 **1. In the app.** Capabilities, Plugins, **Install from Git**, then enter `didiermortier/hermes-session-inbox`. Hermes shows what the repo ships and asks you to confirm.
 
 **2. From a terminal.**
