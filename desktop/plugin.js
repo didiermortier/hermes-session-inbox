@@ -1190,6 +1190,17 @@ export async function setArchivedInHermes(rec, archived, { tries = UNARCHIVE_TRI
   }
   if (!route) return 'no route to that agent'
   const profile = route.targetProfile || rec.profile
+  // Newer Desktop: archive a stored session without opening it (one fenced write).
+  if (typeof host.setPersistedSessionArchived === 'function') {
+    try {
+      await host.setPersistedSessionArchived(route, { sessionId: rec.id, profile, archived: Boolean(archived) })
+      return 'done'
+    } catch (e) {
+      const text = errText(e)
+      if (/not found/i.test(text)) return 'gone'
+      return text
+    }
+  }
   const call = () => host.requestProfile(route, 'session.archive', { session_id: rec.id, archived: Boolean(archived), profile }, 15_000)
   let last = ''
   for (let i = 0; i < tries; i += 1) {

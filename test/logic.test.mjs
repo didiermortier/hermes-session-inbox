@@ -1184,3 +1184,30 @@ test('queueHermes: one task at a time, in order, a failure does not stop the nex
   assert.equal(await undo, 'ok')
   assert.deepEqual(seen, ['archive', 'undo'])
 })
+
+test('setArchivedInHermes: a Desktop with setPersistedSessionArchived is used first, nothing opened', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
+  host.profileRoutes = async () => [route('ops')]
+  const calls = []
+  host.openSession = async id => calls.push(['open', id])
+  host.requestProfile = async () => calls.push(['rpc'])
+  host.setPersistedSessionArchived = async (r, opts) => {
+    calls.push(['sdk', r.profile, opts])
+    return { ok: true }
+  }
+  const rec = { key: 'local|ops|c', id: 'c', profile: 'ops', connectionId: 'local' }
+  try {
+    assert.equal(await L.setArchivedInHermes(rec, true, { wait: 0 }), 'done')
+    assert.deepEqual(calls, [['sdk', 'ops', { sessionId: 'c', profile: 'ops', archived: true }]])
+    host.setPersistedSessionArchived = async () => {
+      throw new Error('Session not found')
+    }
+    assert.equal(await L.setArchivedInHermes(rec, false, { wait: 0 }), 'gone')
+    host.setPersistedSessionArchived = async () => {
+      throw new Error('HTTP 500')
+    }
+    assert.match(await L.setArchivedInHermes(rec, true, { wait: 0 }), /500/)
+  } finally {
+    delete host.setPersistedSessionArchived
+  }
+})
