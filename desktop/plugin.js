@@ -528,6 +528,25 @@ export function groupShelves(rows, { doneSince = Infinity, settled = [] } = {}) 
 }
 
 /**
+ * Search results: every group with a match, in SHELVES order, all open, so
+ * each hit shows under the place it lives in. Earlier and Archived show
+ * `limits[id]` rows at a time ("Show more" raises it).
+ */
+export function searchSections(shelves, limits = {}) {
+  return (shelves || []).map(sh => {
+    const capped = sh.id === 'earlier' || sh.id === 'settled'
+    const shown = capped ? sh.rows.slice(0, limits[sh.id] ?? SHELF_BATCH) : sh.rows
+    return { id: sh.id, label: sh.label, rows: sh.rows, shown, more: sh.rows.length - shown.length }
+  })
+}
+
+/** Search hits the agent or folder filter keeps off screen. */
+export function matchesOutsideFilter(rows, { agents = [], folders = [], query = '' } = {}) {
+  if (!query.trim() || (!agents.length && !folders.length)) return 0
+  return filterRows(rows, { query }).length - filterRows(rows, { agents, folders, query }).length
+}
+
+/**
  * Can this row be archived? Never a running, waiting or already archived
  * session. `bulk` (Archive all) is stricter: it also skips pinned sessions and
  * the one open right now, so a mass action never closes your work from under
@@ -916,6 +935,8 @@ export const _internals = {
   withoutHidden,
   toggleHidden,
   groupShelves,
+  searchSections,
+  matchesOutsideFilter,
   isListable,
   isRunningElsewhere,
   liveWorkMap,
@@ -1806,6 +1827,32 @@ function DockHeader({ label, count, open, onToggle, hint, action, first }) {
   })
 }
 
+// Search results: each place gets its own icon, so a hit says where it lives.
+const SECTION_ICON = { ready: 'inbox', working: 'sync', scheduled: 'clock', earlier: 'history', settled: 'archive' }
+
+/** A search result group's header: where these sessions are, and how many. Not foldable. */
+function SectionHeader({ id, label, count }) {
+  return jsxs('div', {
+    'data-session-inbox-result-group': id,
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: 8,
+      minHeight: 34,
+      padding: '0 12px',
+      fontSize: 12,
+      fontWeight: 600,
+      color: 'var(--ui-text-secondary)',
+      borderTop: '1px solid var(--ui-stroke-tertiary)'
+    },
+    children: [
+      jsx('span', { style: { width: 18, flex: 'none', display: 'grid', placeItems: 'center' }, children: jsx(Codicon, { name: SECTION_ICON[id] || 'list-flat', size: 13 }) }),
+      jsx('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: label }),
+      jsx('span', { style: { fontWeight: 400, color: 'var(--ui-text-tertiary)' }, children: count })
+    ]
+  })
+}
+
 /** An agent filter: its round picture, with a small number for what waits on you. */
 function AgentFilter({ agent, profile, connectionId, on, count, onClick, size = FILTER_MAX }) {
   return jsxs('button', {
@@ -2605,18 +2652,29 @@ function InboxPane({ page = false }) {
   const visibleSettled = filterRows(settled, { agents: prefs.agents, folders: prefs.folders, query })
   const shelves = groupShelves(visible, { doneSince, settled: visibleSettled })
   const shelf = id => shelves.find(sh => sh.id === id)?.rows || []
+  // Typing in search: one list of every match, grouped by where it lives
+  // (Ready, Working, Scheduled, Earlier, Archived), all open. The bottom
+  // block steps aside until the search is cleared.
+  const searching = query.trim().length > 0
+  const sections = searching ? searchSections(shelves, limits) : []
+  const outsideFilter = searching ? matchesOutsideFilter([...rows, ...settled], { agents: prefs.agents, folders: prefs.folders, query }) : 0
   const unavailable = results.filter(r => !r.ok && !hidden.includes(agentKey(r.profile, r.route)))
   const waitingFor = agent => rows.filter(r => r.agent === agent && (r.status === 'needs' || r.due)).length
 
   // ---- select mode ----------------------------------------------------------
   // Rows on screen, top to bottom: Ready, then the open bottom group as far
-  // as it is shown. Shift-click ranges and "All" work on these.
+  // as it is shown (or, while searching, every result shown). Shift-click
+  // ranges and "All" work on these.
   const openShelf = DOCK_IDS.find(id => prefs.dockOpen === id) || null
   const shownIn = id => {
     const list = shelf(id)
     return id === 'earlier' || id === 'settled' ? list.slice(0, limits[id]) : list
   }
-  const shownRows = q.isLoading ? [] : [...shelf('ready'), ...(openShelf ? shownIn(openShelf) : [])]
+  const shownRows = q.isLoading
+    ? []
+    : searching
+      ? sections.flatMap(s => s.shown)
+      : [...shelf('ready'), ...(openShelf ? shownIn(openShelf) : [])]
   const pickedSet = new Set(picked)
   const pickedRows = shownRows.filter(r => pickedSet.has(r.key))
   const plan = bulkPlan(pickedRows)
@@ -3034,6 +3092,32 @@ function InboxPane({ page = false }) {
 
   const note = text => jsx('div', { style: { padding: 14, fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: text })
 
+  // "Show N more" under Earlier and Archived (folded groups and search results).
+  const moreButton = (id, more) =>
+    jsx(
+      'button',
+      {
+        type: 'button',
+        onClick: () => setLimits(l => ({ ...l, [id]: l[id] + SHELF_BATCH })),
+        style: {
+          display: 'block',
+          width: '100%',
+          textAlign: 'left',
+          minHeight: 40,
+          border: 'none',
+          background: 'transparent',
+          cursor: 'pointer',
+          padding: '0 14px',
+          fontSize: 13,
+          color: 'var(--ui-text-secondary)'
+        },
+        children: `Show ${Math.min(SHELF_BATCH, more)} more`
+      },
+      `more-${id}`
+    )
+
+  const outsideNote = outsideFilter > 0 ? `${outsideFilter} more outside the filter` : ''
+
   // ---- top block: Ready for you --------------------------------------------
   const ready = shelf('ready')
   const doneTargets = ready.filter(r => isDoneRow(r, doneSince) && !r.due && canSettle(r, { bulk: true, focusedKey }))
@@ -3043,7 +3127,48 @@ function InboxPane({ page = false }) {
   } else if (q.error && !q.data) {
     readyBody = note(`Could not load sessions: ${errText(q.error)}`)
   } else if (!shelves.length) {
-    readyBody = note(query || prefs.agents.length || prefs.folders.length ? 'No sessions match.' : 'No sessions yet.')
+    readyBody = note(
+      query || prefs.agents.length || prefs.folders.length ? `No sessions match.${outsideNote ? ` ${outsideNote}.` : ''}` : 'No sessions yet.'
+    )
+  } else if (searching) {
+    // Search results: how many, then each place with its hits.
+    const found = sections.reduce((n, s) => n + s.rows.length, 0)
+    readyBody = [
+      jsxs(
+        'div',
+        {
+          'data-session-inbox-results': found,
+          style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, padding: '0 12px 0 8px', fontSize: 13, color: 'var(--ui-text-secondary)' },
+          children: [
+            jsx(IconButton, { icon: 'checklist', label: picking ? 'Done selecting' : 'Select', size: 24, active: picking, onClick: () => (picking ? endPick() : startPick(null)) }),
+            jsx('span', { style: { flex: 'none' }, children: found === 1 ? '1 found' : `${found} found` }),
+            outsideNote
+              ? jsx('span', {
+                  'data-session-inbox-outside-filter': outsideFilter,
+                  title: 'These match too, but the agent or folder filter hides them. Clear the filter to see them.',
+                  style: { marginLeft: 'auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: 'var(--ui-text-tertiary)' },
+                  children: outsideNote
+                })
+              : null
+          ]
+        },
+        'results-head'
+      ),
+      ...sections.map(sec =>
+        jsxs(
+          'div',
+          {
+            'data-session-inbox-shelf': sec.id,
+            children: [
+              jsx(SectionHeader, { id: sec.id, label: sec.label, count: sec.rows.length }),
+              ...sec.shown.map(row => renderRow(row, sec.id === 'earlier' || sec.id === 'settled')),
+              sec.more > 0 ? moreButton(sec.id, sec.more) : null
+            ]
+          },
+          `results-${sec.id}`
+        )
+      )
+    ]
   } else {
     readyBody = [
       jsxs(
@@ -3082,7 +3207,7 @@ function InboxPane({ page = false }) {
   // ---- bottom block: Working, Scheduled, Earlier, Archived -------------------
   const dockGroups = DOCK_IDS.map(id => shelves.find(sh => sh.id === id)).filter(Boolean)
   const dockOpen = id => prefs.dockOpen === id
-  const dock = !q.isLoading && dockGroups.length
+  const dock = !q.isLoading && !searching && dockGroups.length
     ? jsx('div', {
         'data-session-inbox-dock': true,
         style: { flex: 'none', maxHeight: '56%', overflowY: 'auto', borderTop: '1px solid var(--ui-stroke-secondary)' },
@@ -3110,29 +3235,7 @@ function InboxPane({ page = false }) {
                       : undefined
                 }),
                 ...(isOpen ? shown.map(row => renderRow(row, sh.id === 'earlier' || sh.id === 'settled')) : []),
-                isOpen && more > 0
-                  ? jsx(
-                      'button',
-                      {
-                        type: 'button',
-                        onClick: () => setLimits(l => ({ ...l, [sh.id]: l[sh.id] + SHELF_BATCH })),
-                        style: {
-                          display: 'block',
-                          width: '100%',
-                          textAlign: 'left',
-                          minHeight: 40,
-                          border: 'none',
-                          background: 'transparent',
-                          cursor: 'pointer',
-                          padding: '0 14px',
-                          fontSize: 13,
-                          color: 'var(--ui-text-secondary)'
-                        },
-                        children: `Show ${Math.min(SHELF_BATCH, more)} more`
-                      },
-                      'more'
-                    )
-                  : null
+                isOpen && more > 0 ? moreButton(sh.id, more) : null
               ]
             },
             sh.id

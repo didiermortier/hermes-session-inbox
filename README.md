@@ -21,6 +21,7 @@ Hermes Desktop groups chats by agent. If you run several profiles (say one for w
 - **Archive, Later and Pin** are labelled buttons that share the row's width (46 px tall, no hover needed, so they work on a touch screen).
 - **Later** parks a session until a date you choose. It comes back to the top when the date arrives.
 - **Select** several sessions and Archive, Later or Pin them in one go.
+- **Search** looks in every group, Archived too, and shows each match under the group it is in.
 - **One filter line** under the search: agents and folders in one place, opened with a click.
 - **Show or hide agents:** leave a profile out of the list.
 - **New session** starts a chat in any folder with the agent you pick.
@@ -76,7 +77,15 @@ Empty groups are hidden. Each row has two lines:
 1. A small status icon, then the whole width for the title, then the age. The icon is a question mark (needs you), a spinner (working), a clock (scheduled), a bell (due), a check (done: filled while new, hollow once you opened it) or an orange pin (pinned; it takes the place of the check).
 2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name. A working row whose turn ended also says what still runs, e.g. "3 subagents, 1 background".
 
-The header has search, new session and refresh (the refresh icon spins until the list is back). Under it: agent pictures (a small number shows how many wait for you) and folder badges as filters. Click a row to open that session.
+The header has search, new session and refresh (the refresh icon spins until the list is back). Under it: the filter line (see below). Click a row to open that session.
+
+## Search
+
+- Type in **Search sessions** and the list becomes one list of every match, from every group: Ready for you, Working, Scheduled, Earlier and Archived. Each group with a match gets a header with its icon and how many matched, so you see where each session is. Groups with no match are left out.
+- A line on top says how many were found. If the agent or folder filter hides some matches, it says how many ("3 more outside the filter").
+- Rows work as usual: open, Archive, Later, Pin, Unarchive, and **Select** (the checklist button on that line) picks among the matches. Earlier and Archived show 25 at a time.
+- Search matches the title, the preview, the agent and the folder path. Archived sessions match on title, agent and folder.
+- Clear the search and the usual two parts come back.
 
 ## Later (come back to this)
 
@@ -92,7 +101,7 @@ The header has search, new session and refresh (the refresh icon spins until the
 
 ## Select several at once
 
-- **Select** (the checklist button at the start of the **Ready for you** header, right above the rows) turns the search line into a select bar. Click it again to leave. Each row shows a round check; a click picks it (it does not open the session). **Shift-click** picks everything from the last pick to that row. **All** picks every row on screen (Ready for you plus the open bottom group), **None** clears, **Done** or **Esc** leaves.
+- **Select** (the checklist button at the start of the **Ready for you** header, right above the rows) turns the search line into a select bar. Click it again to leave. Each row shows a round check; a click picks it (it does not open the session). **Shift-click** picks everything from the last pick to that row. **All** picks every row on screen (Ready for you plus the open bottom group, or every match shown while you search), **None** clears, **Done** or **Esc** leaves.
 - **Shift-click, Cmd-click or Ctrl-click** a row also starts select mode, from anywhere. Shift-click right after clicking a row picks the range from that row. Right-click a row for **Select...** too.
 - The select bar's buttons sit at the top: **Archive**, **Later**, **Pin** (or **Unpin** when every picked row is pinned). Each one skips the rows it cannot take (Archive and Later skip sessions that are working or waiting for you) and greys out when none are left. With only archived rows picked, the bar shows **Unarchive**.
 - Each bulk action shows a short message with **Undo**, and leaves select mode.

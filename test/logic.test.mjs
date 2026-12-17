@@ -1064,3 +1064,52 @@ test('agentOrder: most used in the last week first', () => {
   const order = L.agentOrder([{ agent: 'hermes' }, { agent: 'dev' }, { agent: 'zed' }, { agent: 'ops' }, { agent: 'amy' }], rows, now).map(a => a.agent)
   assert.deepEqual(order, ['ops', 'dev', 'hermes', 'amy', 'zed'])
 })
+
+test('searchSections: every group with a hit, in order, Earlier and Archived capped', () => {
+  const mk = (id, n) => Array.from({ length: n }, (_, i) => ({ key: `${id}${i}` }))
+  const shelves = [
+    { id: 'ready', label: 'Ready for you', rows: mk('r', 2) },
+    { id: 'working', label: 'Working', rows: mk('w', 30) },
+    { id: 'settled', label: 'Archived', rows: mk('s', 30) }
+  ]
+  const out = L.searchSections(shelves, { settled: 25 })
+  assert.deepEqual(out.map(s => s.id), ['ready', 'working', 'settled'])
+  assert.deepEqual(out.map(s => s.label), ['Ready for you', 'Working', 'Archived'])
+  assert.equal(out[1].shown.length, 30, 'Working is never capped')
+  assert.equal(out[2].shown.length, 25)
+  assert.equal(out[2].more, 5)
+  assert.equal(out[2].rows.length, 30, 'the header counts every hit')
+  assert.equal(L.searchSections(shelves, { settled: 50 })[2].more, 0)
+  assert.deepEqual(L.searchSections([]), [])
+})
+
+test('search reaches Archived, Scheduled and Working, grouped by where they live', () => {
+  const read = L.freshReadState(NOW - 86_400_000)
+  const res = [{
+    ok: true, profile: 'dev', route: route('dev'),
+    sessions: [
+      sess('a', { title: 'Coolify deploy plan' }),
+      sess('b', { title: 'Coolify on the VPS' }),
+      sess('c', { title: 'Mac mini RAM' })
+    ],
+    live: [{ id: 'b', status: 'working' }]
+  }]
+  const scheduled = { 'local|dev|a': L.scheduledRecord({ key: 'local|dev|a', id: 'a', profile: 'dev' }, NOW + 86_400_000, NOW) }
+  const rows = L.buildRows(res, { read, scheduled, nowMs: NOW })
+  const settled = [{ key: 'local|ops|z', id: 'z', agent: 'ops', folder: '', title: 'Evaluate Coolify', status: 'settled', settled: true }]
+  const query = 'coolify'
+  const shelves = L.groupShelves(L.filterRows(rows, { query }), { settled: L.filterRows(settled, { query }) })
+  const out = L.searchSections(shelves)
+  assert.deepEqual(out.map(s => [s.id, s.rows.map(r => r.id)]), [['working', ['b']], ['scheduled', ['a']], ['settled', ['z']]])
+})
+
+test('matchesOutsideFilter: hits the agent or folder filter hides', () => {
+  const rows = [
+    { agent: 'dev', folder: '', title: 'Coolify one', preview: '' },
+    { agent: 'ops', folder: '', title: 'Coolify two', preview: '' },
+    { agent: 'ops', folder: '', title: 'Other', preview: '' }
+  ]
+  assert.equal(L.matchesOutsideFilter(rows, { agents: ['dev'], query: 'coolify' }), 1)
+  assert.equal(L.matchesOutsideFilter(rows, { agents: [], query: 'coolify' }), 0, 'no filter, nothing hidden')
+  assert.equal(L.matchesOutsideFilter(rows, { agents: ['dev'], query: '  ' }), 0, 'no search, no count')
+})
