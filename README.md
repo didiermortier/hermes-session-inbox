@@ -27,7 +27,7 @@ Hermes Desktop groups chats by agent. If you run several profiles (say one for w
 - **New session** starts a chat in any folder with the agent you pick.
 - **Folder pictures:** drop a `folder-icon.png` in a project folder, let the Inbox read that folder once, and the row shows it instead of two coloured letters.
 
-It reads your sessions through the public Desktop plugin SDK. It writes only three things to Hermes: pin/unpin, new session, and archive/unarchive. Later dates and the Inbox's own notes are kept in the plugin's storage. Nothing is sent anywhere else, and there is no telemetry.
+It reads your sessions through the public Desktop plugin SDK. It writes only four things to Hermes: pin/unpin, new session, archive/unarchive, and marking a scheduled-job result read. Later dates and the Inbox's own notes are kept in the plugin's storage. Nothing is sent anywhere else, and there is no telemetry.
 
 ## Install
 
@@ -67,6 +67,7 @@ A project can show its own picture instead of the two coloured letters. Put a fi
 | Group | What lands there |
 |---|---|
 | **Ready for you** | pinned sessions, sessions whose Later date has come (**Due**), sessions with a question or approval waiting (**Needs you**), and finished ones (**Done**). A Done session stays until **you** archive it. Opening it does not move it |
+| **Inbox** | results of scheduled jobs that Hermes filed into its own Inbox, from every agent, newest first (see below) |
 | **Working** | a turn is running, or the turn ended but its subagents or background jobs still run (the result is not in yet) |
 | **Scheduled** | sessions you parked with **Later**, soonest first. Its header shows the next date |
 | **Earlier** | older sessions that finished before the plugin started tracking Done (dimmed, 25 at a time) |
@@ -78,6 +79,17 @@ Empty groups are hidden. Each row has two lines:
 2. The folder (a coloured badge or its picture, and its name) on the left, and the agent's round picture on the right. Hover the picture for the agent's name. A working row whose turn ended also says what still runs, e.g. "3 subagents, 1 background".
 
 The header has search, new session and refresh (the refresh icon spins until the list is back). Under it: the filter line (see below). Click a row to open that session.
+
+### Inbox (scheduled-job results)
+
+A scheduled job that delivers to `inbox` files its run into that agent's core Inbox. The plugin reads each agent's Inbox (`inbox.list`) and shows those runs under **Inbox**, right under Ready for you.
+
+- The row: the job's area as a small coloured tag (the text before ` · ` in the job name, so `Personal · mail and reminders` shows **Personal** and **mail and reminders**), the time it came in, and the result's first line under it. A new result has a filled blue mail badge and a bold title; a read one a hollow badge.
+- Opening it marks it read, in core's Inbox too (`inbox.read`), so the Desktop Inbox and other clients agree.
+- Archive, Later and Pin work as on any row. **N read** in the header archives the read ones (it asks first). Archive is Hermes' own, so the result also leaves Chats and the phone.
+- Archived in Chats or on the phone, it leaves Inbox here too. (Core's `inbox.list` still lists archived runs; the plugin leaves out any item the session list no longer has.)
+- Reply in it and it is your chat: it leaves Inbox and follows the normal rules (Working, then Ready for you).
+- Other cron runs (not filed into the Inbox) stay hidden.
 
 ## Search
 
@@ -149,7 +161,7 @@ How it gets there: the Inbox marks the session at once, then calls Hermes' own `
 - Sessions archived here by 1.0.8 to 1.0.11 were marks in the Inbox only. **Unarchive** on them also un-archives them in Hermes, so it works whether or not they were archived there since.
 - **Upgrading from 1.0.7 or older:** those versions archived in Hermes too. Such sessions stay under Archived. **Unarchive** un-archives them in Hermes with Hermes' own `session.archive` call; Desktop only accepts it for a session the window has open, so the Inbox opens the session first when it has to. If you un-archive one in Hermes yourself, the Inbox drops its record.
 
-The plugin writes only these to Hermes: pin/unpin (Hermes' own pins), creating a new session (`session.create`), and archive/unarchive (`session.archive`). Nothing else.
+The plugin writes only these to Hermes: pin/unpin (Hermes' own pins), creating a new session (`session.create`), archive/unarchive (`session.archive`) and marking a core Inbox item read (`inbox.read`). Nothing else.
 
 ## Where it shows up
 
@@ -162,7 +174,7 @@ Plugins cannot add a row inside the Chats list itself (Group chats, Agents, Pinn
 
 ## Not the same as the core Inbox
 
-Hermes Desktop already has an **Inbox** on the left rail. That one collects **scheduled-job (cron) deliveries**. This plugin is a **session list** across all profiles. They do not share data or ids (plugin id `session-inbox`, pane `session-inbox:list`; no route, so no clash with the core `/inbox` route). Cron sessions do not appear here: their results are announced by the core Inbox.
+Hermes Desktop already has an **Inbox** on the left rail. That one collects **scheduled-job (cron) deliveries**. This plugin is a **session list** across all profiles. They do not share ids (plugin id `session-inbox`, pane `session-inbox:list`; no route, so no clash with the core `/inbox` route). The core Inbox shows one agent at a time; this plugin lists the core Inbox items of every agent under its own **Inbox** group, and marks them read in core when you open them.
 
 ## Honest limits
 
@@ -183,8 +195,8 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 
 Everything the plugin does, so you can judge it before you install:
 
-- **Reads** your session list (titles, previews, times, status) for every profile, through the Desktop plugin SDK. It reads nothing else about a session.
-- **Writes to Hermes:** pin and unpin, and start a new session. Unarchive of a session that version 1.0.7 or older archived in Hermes calls Hermes' own `session.archive` (and opens that session first when Desktop needs it).
+- **Reads** your session list (titles, previews, times, status) for every profile, and each profile's core Inbox items (job name, delivery time, first line of the result), through the Desktop plugin SDK. It reads nothing else about a session.
+- **Writes to Hermes:** pin and unpin, start a new session, archive and unarchive (`session.archive`, opening the session first when Desktop needs it), and mark a core Inbox item read when you open it (`inbox.read`).
 - **Reads files:** only the `folder-icon.*` picture in a project folder or its two parents, through the SDK's `ctx.files`, and only inside folders you granted with **Project pictures...**. The folder picker for a new session keeps only the path and gives its access back at once. Nothing is written to your folders.
 - **Stores locally** (plugin storage): which sessions you marked read, pinned, archived or parked with Later, which agents you hid, and cached folder pictures.
 - **No network** to any third party, no telemetry, no credentials, no shell commands, no background process, and no self-updater. Updates come only through `hermes plugins update`.
@@ -210,7 +222,7 @@ These sessions never show in the Inbox, by `source`:
 
 - `subagent`: children belong to their parent chat
 - `kanban`: worker runs belong to the Kanban board
-- `cron`: scheduled and routine runs; the core Inbox announces their results
+- `cron`: scheduled and routine runs, except those filed into the core Inbox (they show under **Inbox**)
 - `oneshot`: `hermes -z` runs such as "say ok" pings and briefs between agents
 
 Kanban task scratch folders (`~/.hermes/kanban/workspaces/t_xxxx`) never become folder chips or tags, and old archived records from those folders are not shown.
