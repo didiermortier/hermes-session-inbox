@@ -27,7 +27,7 @@ Hermes Desktop groups chats by agent. If you run several profiles (say one for w
 - **New session** starts a chat in any folder with the agent you pick.
 - **Folder pictures:** drop a `folder-icon.png` in a project folder, let the Inbox read that folder once, and the row shows it instead of two coloured letters.
 
-It reads your sessions through the public Desktop plugin SDK. It writes only two things to Hermes: pin/unpin and new session. Archive is kept in the plugin's own storage. Nothing is sent anywhere else, and there is no telemetry.
+It reads your sessions through the public Desktop plugin SDK. It writes only three things to Hermes: pin/unpin, new session, and archive/unarchive. Later dates and the Inbox's own notes are kept in the plugin's storage. Nothing is sent anywhere else, and there is no telemetry.
 
 ## Install
 
@@ -70,7 +70,7 @@ A project can show its own picture instead of the two coloured letters. Put a fi
 | **Working** | a turn is running, or the turn ended but its subagents or background jobs still run (the result is not in yet) |
 | **Scheduled** | sessions you parked with **Later**, soonest first. Its header shows the next date |
 | **Earlier** | older sessions that finished before the plugin started tracking Done (dimmed, 25 at a time) |
-| **Archived** | sessions you archived here (25 at a time) |
+| **Archived** | sessions you archived here (25 at a time); they are archived in Hermes too |
 
 Empty groups are hidden. Each row has two lines:
 
@@ -135,18 +135,21 @@ Every row shows a small folder tag next to the agent. The folder is the session'
 
 ## Archiving (cleaning up)
 
-Archive is the Inbox's own: an archived session sits under **Archived** here and leaves the other groups. Hermes keeps it as it is, so it stays in your Chats list. Nothing is deleted and **Unarchive** brings it back. (The plugin SDK has no archive call for stored sessions yet. Once it has one, Archive will be Hermes' own again.)
+Archive is Hermes' own archive: an archived session sits under **Archived** here and also leaves your Chats list and the phone. Nothing is deleted and **Unarchive** brings it back everywhere.
+
+How it gets there: the Inbox marks the session at once, then calls Hermes' own `session.archive`. Desktop only accepts that call for a session the window has open. A single Archive is on the row you just clicked, which is open already, so it goes straight through. **Archive all**, **N done** and a bulk Archive open each session for a moment, archive it, and then open the chat you had on screen again. If Hermes refuses, the session stays archived in the Inbox only and a message says so. (The plugin SDK has no archive call for stored sessions yet; once it has one, the opening goes away.)
 
 - Click a row to open it. The clicked row also shows labelled, finger-sized buttons under it, on one line across the row: **Archive**, **Later**, **Pin** / **Unpin**. A scheduled row adds **Back to me now** on its own line above them, a due row **Clear reminder**; archived rows show **Unarchive**. Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
 - A single click on Archive works on any session that is not running or waiting for you, even a pinned one or the one that is open. **Archive all** is stricter: it also skips pinned and the open session.
 - **Archive N done** in the Ready for you header (the button reads "N done" with the archive icon, to fit next to Select) and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
 - Archived rows have an **Unarchive** button. Click an archived row to open it.
 - Archive is not offered for sessions that are working or waiting for you.
-- **Work in an archived session and it comes back.** Activity more than a minute after you archived it brings it back, with a short "back from Archived" message, and it lands under Working or Ready for you like any other session.
-- Sessions you archive in Hermes itself leave the Inbox, like they leave your Chats list.
+- **Archived is archived everywhere.** Hermes does not un-archive a session when you work in it, so it stays under Archived until you Unarchive it, here, in Chats or on the phone. Un-archive it in Chats or on the phone and the Inbox lists it again.
+- Sessions you archive in Hermes itself leave the Inbox, like they leave your Chats list. They are not listed under Archived here, since the plugin SDK cannot list archived sessions yet.
+- Sessions archived here by 1.0.8 to 1.0.11 were marks in the Inbox only. **Unarchive** on them also un-archives them in Hermes, so it works whether or not they were archived there since.
 - **Upgrading from 1.0.7 or older:** those versions archived in Hermes too. Such sessions stay under Archived. **Unarchive** un-archives them in Hermes with Hermes' own `session.archive` call; Desktop only accepts it for a session the window has open, so the Inbox opens the session first when it has to. If you un-archive one in Hermes yourself, the Inbox drops its record.
 
-The plugin writes only these to Hermes: pin/unpin (Hermes' own pins) and creating a new session (`session.create`), plus `session.archive` for the Unarchive of a session archived by 1.0.7 or older. Nothing else.
+The plugin writes only these to Hermes: pin/unpin (Hermes' own pins), creating a new session (`session.create`), and archive/unarchive (`session.archive`). Nothing else.
 
 ## Where it shows up
 

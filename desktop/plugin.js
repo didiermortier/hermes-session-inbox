@@ -81,6 +81,9 @@ const SETTLED_CAP = 500 // remembered archived sessions
 // Unarchiving a session an older version archived in Hermes: tries after opening it.
 const UNARCHIVE_TRIES = 4
 const UNARCHIVE_WAIT_MS = 750
+// After archiving in Hermes, a list read that was already on its way may still
+// show the session. Only a listing later than this means it was un-archived.
+const HERMES_SETTLE_MS = 2 * 60_000
 const LIST_TIMEOUT_MS = 10_000
 const LIVE_TIMEOUT_MS = 6_000
 // A turn running in another process (T3 Code / ACP, Kanban worker, CLI) keeps
@@ -422,7 +425,7 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       seen.add(key)
       // Archived here: it sits under Archived until you work in it again.
       const lastActive = toMs(s.last_active || s.started_at)
-      if (isArchivedHere(settled[key], lastActive)) continue
+      if (isArchivedHere(settled[key], lastActive, WORKED_GRACE_MS, nowMs)) continue
       let status = deriveStatus(s, liveById.get(s.id), nowMs)
       const work = liveWorkFor(s, workById)
       // The turn ended but its subagents or background jobs still run: not done yet.
@@ -663,25 +666,34 @@ export function removeSettled(map, keys) {
 /**
  * Does this record keep a listed session under Archived? Only a mark made
  * here (`local`), and only until the session is worked in again: activity
- * more than `graceMs` after the archive brings it back.
+ * more than `graceMs` after the archive brings it back. A record also
+ * archived in Hermes (`hermes`) whose session is listed again some time
+ * after (`HERMES_SETTLE_MS`, so a list read before the archive landed does
+ * not count) was un-archived in Hermes, in Chats or on the phone.
  */
-export function isArchivedHere(rec, lastActiveMs, graceMs = WORKED_GRACE_MS) {
+export function isArchivedHere(rec, lastActiveMs, graceMs = WORKED_GRACE_MS, nowMs = Date.now()) {
   if (!rec || !rec.local) return false
+  if (unarchivedElsewhere(rec, nowMs)) return false
   return !workedSince({ setAt: rec.settledAt }, lastActiveMs, graceMs)
+}
+
+function unarchivedElsewhere(rec, nowMs) {
+  return Boolean(rec.hermes) && nowMs - (rec.hermesAt || 0) > HERMES_SETTLE_MS
 }
 
 /**
  * Records whose session is back in the live list: you worked in it after
- * archiving it here (`revived`), or a session an older version archived in
- * Hermes was un-archived there (`cleared`). Both records are spent.
+ * archiving it here (`revived`), or it was un-archived in Hermes: a session
+ * an older version archived there, or one archived in Hermes from here and
+ * un-archived in Chats or on the phone (`cleared`). Both records are spent.
  */
-export function settledBack(map, rows) {
+export function settledBack(map, rows, nowMs = Date.now()) {
   const revived = []
   const cleared = []
   for (const r of rows || []) {
     const rec = map[r.key]
     if (!rec) continue
-    if (rec.local) revived.push(r.key)
+    if (rec.local && !unarchivedElsewhere(rec, nowMs)) revived.push(r.key)
     else cleared.push(r.key)
   }
   return { revived, cleared }
@@ -953,6 +965,9 @@ export const _internals = {
   settledRecord,
   settledRows,
   unarchiveInHermes,
+  setArchivedInHermes,
+  markInHermes,
+  queueHermes,
   parentFolder,
   startSession,
   normPath,
@@ -1159,13 +1174,14 @@ export async function resolveFolderIcon(path, files, grants) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
- * Un-archive in Hermes a session that a version before 1.0.8 archived there.
- * Uses Hermes' own `session.archive` call. Desktop only accepts it for a
- * session this window has open, so when the first try fails the session is
- * opened and the call tried again. Returns 'done', 'gone' (no such session)
- * or an error text. Never throws. `wait` is for tests.
+ * Archive or un-archive a session in Hermes itself, so Chats and the phone
+ * agree with the Inbox. Uses Hermes' own `session.archive` call. Desktop only
+ * accepts it for a session this window has open, so when the first try fails
+ * the session is opened (`onOpen` is told) and the call tried again. Returns
+ * 'done', 'gone' (no such session) or an error text. Never throws. `wait` is
+ * for tests.
  */
-export async function unarchiveInHermes(rec, { tries = UNARCHIVE_TRIES, wait = UNARCHIVE_WAIT_MS } = {}) {
+export async function setArchivedInHermes(rec, archived, { tries = UNARCHIVE_TRIES, wait = UNARCHIVE_WAIT_MS, onOpen } = {}) {
   let route = null
   try {
     route = await routeFor(rec)
@@ -1174,7 +1190,7 @@ export async function unarchiveInHermes(rec, { tries = UNARCHIVE_TRIES, wait = U
   }
   if (!route) return 'no route to that agent'
   const profile = route.targetProfile || rec.profile
-  const call = () => host.requestProfile(route, 'session.archive', { session_id: rec.id, archived: false, profile }, 15_000)
+  const call = () => host.requestProfile(route, 'session.archive', { session_id: rec.id, archived: Boolean(archived), profile }, 15_000)
   let last = ''
   for (let i = 0; i < tries; i += 1) {
     try {
@@ -1186,6 +1202,7 @@ export async function unarchiveInHermes(rec, { tries = UNARCHIVE_TRIES, wait = U
     }
     if (i === 0) {
       try {
+        onOpen?.()
         await host.openSession(rec.id, { profile, route })
       } catch (e) {
         return errText(e)
@@ -1193,7 +1210,28 @@ export async function unarchiveInHermes(rec, { tries = UNARCHIVE_TRIES, wait = U
     }
     await sleep(wait)
   }
-  return last || 'could not unarchive'
+  return last || (archived ? 'could not archive' : 'could not unarchive')
+}
+
+/** Un-archive in Hermes (see setArchivedInHermes). */
+export function unarchiveInHermes(rec, opts) {
+  return setArchivedInHermes(rec, false, opts)
+}
+
+/** Records now archived in Hermes too: `hermes: true`, `hermesAt`. Keys no longer kept are skipped. */
+export function markInHermes(map, keys, nowMs = Date.now()) {
+  const next = { ...map }
+  for (const k of keys) if (next[k]) next[k] = { ...next[k], hermes: true, hermesAt: nowMs }
+  return next
+}
+
+// Hermes archive calls run one at a time, in the order they were asked, so an
+// Undo always lands after the archive it undoes.
+let hermesChain = Promise.resolve()
+export function queueHermes(task) {
+  const p = hermesChain.then(task, task)
+  hermesChain = p.catch(() => {})
+  return p
 }
 
 /** The backend route for a row (stored settled records have none). */
@@ -2743,8 +2781,8 @@ function InboxPane({ page = false }) {
     }
   }
 
-  // Archive = a mark kept here; the session is not changed in Hermes.
-  // Opening a row never archives it.
+  // Archive = a mark kept here at once, then the same archive in Hermes, so
+  // Chats and the phone hide it too. Opening a row never archives it.
   const settle = async list => {
     const targets = list.filter(r => canSettle(r))
     if (!targets.length) return
@@ -2752,22 +2790,55 @@ function InboxPane({ page = false }) {
     // An archived session has no Later date any more.
     const parked = targets.filter(r => r.key in $scheduled.get())
     if (parked.length) saveScheduled(removeScheduled($scheduled.get(), parked.map(r => r.key)))
+    void syncHermes(targets, true)
   }
 
-  const unsettle = async rec => {
-    const cur = $settled.get()[rec.key]
-    if (!cur) return
-    // Archived in Hermes by a version before 1.0.8: un-archive it there too.
-    if (!cur.local) {
-      const res = await unarchiveInHermes(cur)
-      if (res !== 'done' && res !== 'gone') {
-        host.notifyError?.(new Error(res), 'Inbox: could not unarchive that session in Hermes. Unarchive it from the Hermes sidebar and it comes back here.')
-        return
+  // Archive or un-archive rows in Hermes, one queued task. Desktop may need
+  // to open a session first; the chat you had open is opened again after.
+  // Returns the keys that worked.
+  const syncHermes = (list, archived) =>
+    queueHermes(async () => {
+      const before = { id: host.state.focusedStoredSessionId?.get?.() || null, profile: host.state.focusedSessionProfile?.get?.() || null }
+      let opened = false
+      const ok = []
+      const failed = []
+      for (const r of list) {
+        const res = await setArchivedInHermes(r, archived, { onOpen: () => { opened = true } })
+        if (res === 'done' || res === 'gone') ok.push(r.key)
+        else failed.push(res)
       }
-    }
-    saveSettled(removeSettled($settled.get(), [rec.key]))
-    q.refetch()
+      if (archived && ok.length) saveSettled(markInHermes($settled.get(), ok, Date.now()))
+      if (opened && before.id && !list.some(r => r.id === before.id)) {
+        try {
+          const back = rows.find(r => r.id === before.id)
+          const route = back ? await routeFor(back) : null
+          await host.openSession(before.id, { profile: route?.targetProfile || before.profile || undefined, route: route || undefined })
+        } catch {
+          /* the archive worked; only the way back failed */
+        }
+      }
+      if (failed.length) {
+        host.notifyError?.(
+          new Error(failed[0]),
+          archived
+            ? `Inbox: ${failed.length === 1 ? 'one session stays' : `${failed.length} sessions stay`} archived here only; Chats still shows ${failed.length === 1 ? 'it' : 'them'}.`
+            : 'Inbox: could not unarchive that session in Hermes. Unarchive it from the Hermes sidebar and it comes back here.'
+        )
+      }
+      queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+      return ok
+    })
+
+  // Unarchive: in Hermes first, then the mark here. A row Hermes refused keeps its mark.
+  const unsettleMany = async keys => {
+    const map = $settled.get()
+    const recs = keys.map(k => map[k]).filter(Boolean)
+    if (!recs.length) return
+    const ok = await syncHermes(recs, false)
+    saveSettled(removeSettled($settled.get(), ok))
   }
+
+  const unsettle = rec => unsettleMany([rec.key])
 
   // One row gets an Undo; many do not (they ask first).
   const settleRows = async list => {
@@ -2806,7 +2877,7 @@ function InboxPane({ page = false }) {
     await settle(list)
     endPick()
     showToast(`Archived ${list.length}${skipped ? ` · ${skipped} skipped` : ''}`, () => {
-      saveSettled(removeSettled($settled.get(), list.map(r => r.key)))
+      void unsettleMany(list.map(r => r.key))
       if (parkedKeys.length) saveScheduled({ ...$scheduled.get(), ...Object.fromEntries(parkedKeys.map(k => [k, prevSched[k]])) })
     })
   }
@@ -2832,7 +2903,7 @@ function InboxPane({ page = false }) {
     const list = plan.unarchive
     if (!list.length) return
     endPick()
-    for (const r of list) await unsettle(r)
+    await unsettleMany(list.map(r => r.key))
     showToast(list.length === 1 ? 'Unarchived' : `Unarchived ${list.length}`)
   }
 
@@ -3254,7 +3325,7 @@ function InboxPane({ page = false }) {
     },
     title: confirm ? `Archive ${confirm.rows.length} ${confirm.label === 'Done' ? 'done' : 'earlier'} sessions?` : '',
     description:
-      'They move to Archived here. Hermes keeps them as they are; Unarchive brings them back. Nothing is deleted.',
+      'They move to Archived, here and in Hermes Chats. Unarchive brings them back. Nothing is deleted.',
     confirmLabel: 'Archive',
     dismissOnConfirm: true
   })

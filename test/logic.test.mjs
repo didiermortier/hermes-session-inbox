@@ -1113,3 +1113,74 @@ test('matchesOutsideFilter: hits the agent or folder filter hides', () => {
   assert.equal(L.matchesOutsideFilter(rows, { agents: [], query: 'coolify' }), 0, 'no filter, nothing hidden')
   assert.equal(L.matchesOutsideFilter(rows, { agents: ['dev'], query: '  ' }), 0, 'no search, no count')
 })
+
+test('setArchivedInHermes: archive in Hermes, opening the session only when Desktop needs it', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
+  host.profileRoutes = async () => [route('ops')]
+  const calls = []
+  let opened = 0
+  let told = 0
+  host.openSession = async id => {
+    calls.push(['open', id])
+    opened++
+  }
+  host.requestProfile = async (_r, method, params) => {
+    calls.push([method, params])
+    if (!opened) throw new Error('Session revision unavailable; reopen the session before editing metadata')
+    return { ok: true }
+  }
+  const rec = { key: 'local|ops|c', id: 'c', profile: 'ops', connectionId: 'local' }
+  assert.equal(await L.setArchivedInHermes(rec, true, { wait: 0, onOpen: () => told++ }), 'done')
+  assert.deepEqual(calls[0], ['session.archive', { session_id: 'c', archived: true, profile: 'ops' }])
+  assert.deepEqual(calls[1], ['open', 'c'])
+  assert.equal(told, 1)
+  // already open in this window: one call, no open
+  calls.length = 0
+  told = 0
+  assert.equal(await L.setArchivedInHermes(rec, true, { wait: 0, onOpen: () => told++ }), 'done')
+  assert.deepEqual(calls, [['session.archive', { session_id: 'c', archived: true, profile: 'ops' }]])
+  assert.equal(told, 0)
+  // unarchiveInHermes is the same call with archived: false
+  calls.length = 0
+  assert.equal(await L.unarchiveInHermes(rec, { wait: 0 }), 'done')
+  assert.equal(calls[0][1].archived, false)
+})
+
+test('markInHermes: flags kept records only', () => {
+  const map = { a: { key: 'a', local: true }, b: { key: 'b', local: true } }
+  const next = L.markInHermes(map, ['a', 'gone'], 5)
+  assert.deepEqual(next.a, { key: 'a', local: true, hermes: true, hermesAt: 5 })
+  assert.equal(next.b.hermes, undefined)
+  assert.equal('gone' in next, false)
+  assert.equal(map.a.hermes, undefined, 'the old map is not changed')
+})
+
+test('archived in Hermes from here: a stale listing keeps it archived, a later one means un-archived elsewhere', () => {
+  const at = NOW - 10 * 60_000
+  const rec = { key: 'local|ops|c', id: 'c', local: true, settledAt: at, hermes: true, hermesAt: at + 1000 }
+  // listed within two minutes of the Hermes archive: a read already on its way
+  assert.equal(L.isArchivedHere(rec, at - 1000, 60_000, at + 60_000), true)
+  // listed later: un-archived in Chats or on the phone
+  assert.equal(L.isArchivedHere(rec, at - 1000, 60_000, NOW), false)
+  assert.deepEqual(L.settledBack({ [rec.key]: rec }, [{ key: rec.key }], NOW), { revived: [], cleared: [rec.key] })
+  // a mark only here behaves as before
+  const plain = { ...rec, hermes: undefined, hermesAt: undefined }
+  assert.equal(L.isArchivedHere(plain, at - 1000, 60_000, NOW), true)
+  assert.deepEqual(L.settledBack({ [rec.key]: plain }, [{ key: rec.key }], NOW), { revived: [rec.key], cleared: [] })
+})
+
+test('queueHermes: one task at a time, in order, a failure does not stop the next', async () => {
+  const seen = []
+  const slow = L.queueHermes(async () => {
+    await new Promise(r => setTimeout(r, 20))
+    seen.push('archive')
+    throw new Error('boom')
+  })
+  const undo = L.queueHermes(async () => {
+    seen.push('undo')
+    return 'ok'
+  })
+  await assert.rejects(slow, /boom/)
+  assert.equal(await undo, 'ok')
+  assert.deepEqual(seen, ['archive', 'undo'])
+})
