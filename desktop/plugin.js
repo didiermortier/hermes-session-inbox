@@ -3,7 +3,8 @@
  *
  * A Hermes Desktop plugin (writes only pin and new session to Hermes). It lists every profile's sessions as one
  * list. What needs you sits on top ("Ready for you": needs you, done, due,
- * pinned); Working, Scheduled, Earlier and Archived are pinned to the bottom
+ * pinned); under it "Inbox" (results of scheduled jobs filed into core's
+ * Inbox); Working, Scheduled, Earlier and Archived are pinned to the bottom
  * of the panel. Two ways in:
  *   - a button on the left rail (a full page: route /session-inbox)
  *   - an "Inbox" tab docked in the left Sessions zone beside Chats (Cmd-Shift-I)
@@ -20,6 +21,9 @@
  *   - host.requestProfile(route, 'subagent.roster')
  *                                               subagents and background
  *                                               processes still running
+ *   - host.requestProfile(route, 'inbox.list' / 'inbox.read')
+ *                                               core's Inbox: scheduled-job
+ *                                               results, and marking one read
  * Local state (ctx.storage): read marks for sessions core does not track,
  * the open bottom group, the agent and folder filters, the agents hidden from
  * the Inbox, the Archived marks, the
@@ -92,6 +96,10 @@ const ROUTE_PATH = '/session-inbox'
 const REFETCH_MS = 15_000
 const REFRESH_MIN_SPIN_MS = 600 // the Refresh icon spins at least this long
 const EVENT_DEBOUNCE_MS = 3_000
+// Core's Inbox: the server reads at most its newest 200 items (LIST_MAX).
+const INBOX_LIST_LIMIT = 200
+// A job named "Personal · mail and reminders" shows the area "Personal" as a badge.
+const INBOX_AREA_SEP = ' · '
 
 // Sessions the desktop's own gateway hosts. A session from one of these
 // sources that is NOT in the live list is not running.
@@ -99,13 +107,15 @@ const DESKTOP_SOURCES = new Set(['desktop', 'gui', 'webui', 'tui'])
 // Never listed:
 //   subagent - children belong to their parent's chat
 //   kanban   - worker runs belong to the Kanban board
-//   cron     - scheduled-job runs; core's own Inbox (rail icon) announces them
+//   cron     - scheduled-job runs, except those core filed into its Inbox
+//              (they show under Inbox, see buildRows)
 //   oneshot  - `hermes -z` runs: pings ("say ok"), briefs between agents
 const HIDDEN_SOURCES = new Set(['subagent', 'kanban', 'cron', 'oneshot'])
 
 // Top to bottom. 'ready' is the work area; the rest is the bottom block.
 const SHELVES = [
   { id: 'ready', label: 'Ready for you' },
+  { id: 'inbox', label: 'Inbox' },
   { id: 'working', label: 'Working' },
   { id: 'scheduled', label: 'Scheduled' },
   { id: 'earlier', label: 'Earlier' },
@@ -384,14 +394,68 @@ export function liveWorkText({ subagents = 0, background = 0 } = {}) {
   return parts.join(', ')
 }
 
-/** Whether a stored row belongs in the list at all. */
-export function isListable(s) {
+/**
+ * Whether a stored row belongs in the list at all. `inbox`: ids of core Inbox
+ * items (a Map or Set); a cron run filed there is listed, any other is not.
+ */
+export function isListable(s, inbox = null) {
   if (!s || !s.id) return false
   if (s.hidden || s.archived) return false
   if (s.is_internal_child) return false
-  if (HIDDEN_SOURCES.has(s.source)) return false
+  if (HIDDEN_SOURCES.has(s.source) && !(s.source === 'cron' && inbox?.has(s.id))) return false
   if (!(Number(s.message_count) > 0)) return false
   return true
+}
+
+// ---- Core Inbox (scheduled-job results) -------------------------------------
+
+/** "Personal · mail and reminders" -> { area: 'Personal', title: 'mail and reminders' }. No separator: no area. */
+export function inboxParts(jobName) {
+  const name = String(jobName || '').trim()
+  const at = name.indexOf(INBOX_AREA_SEP)
+  if (at <= 0 || at + INBOX_AREA_SEP.length >= name.length) return { area: '', title: name || 'Scheduled job' }
+  return { area: name.slice(0, at).trim(), title: name.slice(at + INBOX_AREA_SEP.length).trim() }
+}
+
+/** `inbox.list` items as a Map of session id -> item; junk dropped. */
+export function inboxMap(items) {
+  const m = new Map()
+  for (const it of Array.isArray(items) ? items : []) {
+    const id = typeof it?.session_id === 'string' ? it.session_id : ''
+    if (id && !m.has(id)) m.set(id, it)
+  }
+  return m
+}
+
+/**
+ * A session row for an Inbox item the session list did not return (it only
+ * reads a profile's newest LIST_LIMIT sessions).
+ */
+export function inboxStandIn(item) {
+  return {
+    id: item.session_id,
+    source: 'cron',
+    title: String(item.job_name || ''),
+    preview: String(item.preview || ''),
+    message_count: 1,
+    started_at: item.delivered_at,
+    last_active: item.delivered_at,
+    last_read_at: null,
+    ended_at: item.running ? null : item.delivered_at
+  }
+}
+
+/** When a result came in: "15:39" today, "Yesterday", "Tue", else "14 Dec" (year added when not this year). */
+export function deliveredLabel(ms, nowMs) {
+  if (!ms) return ''
+  const d = new Date(ms)
+  const n = new Date(nowMs)
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(n) - day(d)) / 86_400_000)
+  if (diff <= 0) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (diff === 1) return 'Yesterday'
+  if (diff < 7) return d.toLocaleDateString([], { weekday: 'short' })
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() !== n.getFullYear() ? { year: 'numeric' } : {}) })
 }
 
 /**
@@ -414,20 +478,35 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
       if (key) liveById.set(key, l.status)
     }
     const workById = liveWorkMap(r.work)
-    for (const s of r.sessions || []) {
-      if (!isListable(s)) continue
+    // Core Inbox items: results of scheduled jobs. One the session list missed gets a stand-in row.
+    const inboxById = inboxMap(r.inbox)
+    const listedIds = new Set((r.sessions || []).map(s => s?.id))
+    const standIns = [...inboxById.values()].filter(it => !listedIds.has(it.session_id)).map(inboxStandIn)
+    for (const s of [...(r.sessions || []), ...standIns]) {
+      if (!isListable(s, inboxById)) continue
       const profile = s.profile || r.profile
       const key = rowKey(connectionId, profile, s.id)
       if (seen.has(key)) continue
       seen.add(key)
+      let lastActive = toMs(s.last_active || s.started_at)
+      // An Inbox item stays one until you reply in it; then it is your chat and
+      // follows the normal rules (Working, then Ready for you).
+      const item = inboxById.get(s.id)
+      const deliveredAt = item ? toMs(item.delivered_at) : 0
+      const inbox = item && !workedSince({ setAt: deliveredAt }, lastActive) ? inboxParts(item.job_name) : null
+      if (inbox) lastActive = Math.max(lastActive, deliveredAt)
       // Archived here: it sits under Archived until you work in it again.
-      const lastActive = toMs(s.last_active || s.started_at)
       if (isArchivedHere(settled[key], lastActive)) continue
       let status = deriveStatus(s, liveById.get(s.id), nowMs)
       const work = liveWorkFor(s, workById)
       // The turn ended but its subagents or background jobs still run: not done yet.
       if (status === 'idle' && work.subagents + work.background > 0) status = 'working'
-      if (status === 'idle' && key !== focusedKey && isUnread(s, key, read)) status = 'unread'
+      if (inbox) {
+        // Core's read state, plus this plugin's own mark from opening the row (so it clears at once).
+        inbox.unread = Boolean(item.unread) && key !== focusedKey && !((read?.ids?.[key] || 0) >= lastActive)
+        inbox.deliveredAt = deliveredAt
+        if (status === 'idle' && inbox.unread) status = 'unread'
+      } else if (status === 'idle' && key !== focusedKey && isUnread(s, key, read)) status = 'unread'
       // A Later date parks a quiet session. A running or waiting one always
       // shows as it is; a date that has passed makes the row "due". Work done
       // in the session after it was parked cancels the date.
@@ -443,8 +522,9 @@ export function buildRows(results, { read, focusedKey = null, pinOverrides = {},
         agent: agentKey(profile, r.route),
         route: r.route,
         folder: folderOf(s),
-        title: String(s.title || s.preview || 'Untitled').trim() || 'Untitled',
-        preview: String(s.preview || ''),
+        title: inbox ? String(item.job_name || '').trim() || 'Scheduled job' : String(s.title || s.preview || 'Untitled').trim() || 'Untitled',
+        preview: inbox ? String(item.preview || '') : String(s.preview || ''),
+        inbox,
         lastActive,
         source: s.source || '',
         status,
@@ -481,7 +561,8 @@ export function filterRows(rows, { agents = [], folders = [], query = '' } = {})
  * It stays "done" until you archive it; opening it does not move it.
  */
 export function isDoneRow(r, doneSince = Infinity) {
-  if (!r || r.settled) return false
+  // An Inbox item is a result to read, not a session you finished.
+  if (!r || r.settled || r.inbox) return false
   return r.status === 'unread' || (r.status === 'idle' && r.lastActive > doneSince)
 }
 
@@ -498,6 +579,7 @@ export function rowIconKind(r, doneSince = Infinity) {
   if (r.due) return 'due'
   // Pinned beats the done check: you pinned it to keep working on it.
   if (r.pinned) return 'pinned'
+  if (r.inbox) return r.inbox.unread ? 'new' : 'read'
   if (isDoneRow(r, doneSince)) return r.status === 'unread' ? 'done' : 'opened'
   return null
 }
@@ -507,6 +589,8 @@ export function rowIconKind(r, doneSince = Infinity) {
  *   ready     - what needs you: waiting for an answer, due (its Later date
  *               came), done (see isDoneRow), pinned. Pinned first, then due,
  *               then needs you, then the rest by recency.
+ *   inbox     - results of scheduled jobs (core's Inbox) you have not replied
+ *               to, newest first; pinned or due ones sit in Ready
  *   working   - a turn is running (live status)
  *   scheduled - parked until a Later date in the future, soonest first
  *   earlier   - older idle sessions, not yet archived
@@ -514,11 +598,12 @@ export function rowIconKind(r, doneSince = Infinity) {
  *               plugin storage; Hermes itself is not changed)
  */
 export function groupShelves(rows, { doneSince = Infinity, settled = [] } = {}) {
-  const by = { ready: [], working: [], scheduled: [], earlier: [], settled }
+  const by = { ready: [], inbox: [], working: [], scheduled: [], earlier: [], settled }
   for (const r of rows) {
     if (r.status === 'working') by.working.push(r)
     else if (r.status === 'scheduled') by.scheduled.push(r)
     else if (r.status === 'needs' || r.due || r.pinned || isDoneRow(r, doneSince)) by.ready.push(r)
+    else if (r.inbox) by.inbox.push(r)
     else by.earlier.push(r)
   }
   const rank = r => (r.pinned ? 0 : r.due ? 1 : r.status === 'needs' ? 2 : 3)
@@ -938,6 +1023,11 @@ export const _internals = {
   searchSections,
   matchesOutsideFilter,
   isListable,
+  inboxParts,
+  inboxMap,
+  inboxStandIn,
+  deliveredLabel,
+  markInboxRead,
   isRunningElsewhere,
   liveWorkMap,
   liveWorkFor,
@@ -996,8 +1086,12 @@ async function fetchProfile(route) {
   const workP = withTimeout(host.requestProfile(route, 'subagent.roster', { profile }, LIVE_TIMEOUT_MS), LIVE_TIMEOUT_MS + 1000, 'roster')
     .then(res => (Array.isArray(res?.sessions) ? res.sessions : null))
     .catch(() => null)
-  const [list, live, work] = await Promise.all([listP, liveP, workP])
-  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work }
+  // Core's Inbox (older backends lack the method: no items, cron runs stay hidden).
+  const inboxP = withTimeout(host.requestProfile(route, 'inbox.list', { limit: INBOX_LIST_LIMIT, profile }, LIVE_TIMEOUT_MS), LIVE_TIMEOUT_MS + 1000, 'inbox')
+    .then(res => (Array.isArray(res?.items) ? res.items : null))
+    .catch(() => null)
+  const [list, live, work, inbox] = await Promise.all([listP, liveP, workP, inboxP])
+  return { ok: true, profile: route.profile, route, sessions: list?.sessions || [], live, work, inbox }
 }
 
 async function fetchAll() {
@@ -1203,6 +1297,19 @@ async function routeFor(row) {
   return routes.find(r => (r.connectionId || 'local') === (row.connectionId || 'local') && r.profile === row.profile) || null
 }
 
+/** Mark an Inbox item read in core (`inbox.read`), so every client sees it read. Never throws. */
+export async function markInboxRead(row) {
+  try {
+    const route = await routeFor(row)
+    if (!route) return false
+    await host.requestProfile(route, 'inbox.read', { session_id: row.id, read: true, profile: route.targetProfile || row.profile }, LIVE_TIMEOUT_MS)
+    return true
+  } catch {
+    // The plugin's own read mark already cleared the row; core catches up when the session is opened.
+    return false
+  }
+}
+
 /**
  * Start a new session for `route` (an agent) in `folder`, then open it.
  * Uses Hermes' own `session.create` with the folder as the explicit working
@@ -1379,7 +1486,9 @@ const STATUS_ICON = {
   due: { icon: 'bell', label: 'Due' },
   done: { icon: 'check', label: 'Done, new' },
   opened: { icon: 'check', label: 'Done, opened' },
-  pinned: { icon: 'pinned', label: 'Pinned' }
+  pinned: { icon: 'pinned', label: 'Pinned' },
+  new: { icon: 'mail', label: 'New result' },
+  read: { icon: 'mail', label: 'Result, read' }
 }
 
 /** The small status icon in front of a title: a round badge, or a bare pin. */
@@ -1396,13 +1505,14 @@ function StatusIcon({ kind }) {
       children: jsx(Codicon, { name: d.icon, size: 14 })
     })
   }
-  if (kind === 'opened') {
-    // Same check, hollow: green ring and green tick on no fill.
+  if (kind === 'opened' || kind === 'read') {
+    // Same icon, hollow: a ring and the mark on no fill.
+    const tone = kind === 'read' ? 'var(--ui-text-tertiary, #8b8b8b)' : TONE.done
     return jsx('span', {
       role: 'img',
       'aria-label': d.label,
       title: d.label,
-      style: { ...box, boxSizing: 'border-box', borderRadius: 9, color: TONE.done, border: `1.5px solid ${TONE.done}` },
+      style: { ...box, boxSizing: 'border-box', borderRadius: 9, color: tone, border: `1.5px solid ${tone}` },
       children: jsx(Codicon, { name: d.icon, size: 11 })
     })
   }
@@ -1410,7 +1520,7 @@ function StatusIcon({ kind }) {
     role: 'img',
     'aria-label': d.label,
     title: d.label,
-    style: { ...box, borderRadius: 9, color: '#fff', background: TONE[kind] },
+    style: { ...box, borderRadius: 9, color: '#fff', background: kind === 'new' ? TONE.working : TONE[kind] },
     children: jsx(Codicon, { name: d.icon, size: 11, spinning: d.spin === true })
   })
 }
@@ -1484,6 +1594,28 @@ function FolderMark({ name, path, size = 18 }) {
       background: `hsl(${h} 70% 60% / 0.2)`
     },
     children: folderInitials(name)
+  })
+}
+
+/** An Inbox item's area ("Personal", "Atmosphere"): a small tag in a stable colour. */
+function AreaBadge({ area }) {
+  const h = folderHue(area)
+  return jsx('span', {
+    'data-session-inbox-area': area,
+    style: {
+      flex: 'none',
+      maxWidth: '45%',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      padding: '1px 6px',
+      borderRadius: 5,
+      fontSize: 11,
+      fontWeight: 600,
+      color: `hsl(${h} 70% 60%)`,
+      background: `hsl(${h} 70% 60% / 0.18)`
+    },
+    children: area
   })
 }
 
@@ -1625,6 +1757,9 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, pickin
   const showHover = hover && !open && !picking && !settledRow && (rowCanLater || canSettleRow)
   const dateText = row.dueAt && (parked || row.due) ? formatWhen(row.dueAt, now) : ''
   const workText = !settledRow && row.status === 'working' ? liveWorkText(row) : ''
+  // A scheduled job's result: area badge + job as the title, delivery time, the preview as line 2.
+  const inbox = !settledRow ? row.inbox : null
+  const titleText = inbox ? inboxParts(row.title).title : row.title
   const sub = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }
   const body = jsxs('div', {
     role: 'button',
@@ -1672,10 +1807,11 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, pickin
                 children: jsx(Codicon, { name: picked ? 'pass-filled' : 'circle-large-outline', size: 16 })
               })
             : jsx(StatusIcon, { kind: rowIconKind(row, doneSince) }),
+          inbox?.area ? jsx(AreaBadge, { area: inbox.area }) : null,
           jsx('span', {
             title: row.title,
-            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 },
-            children: row.title
+            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: inbox?.unread ? 600 : 500 },
+            children: titleText
           }),
           showHover
             ? jsxs('span', {
@@ -1688,10 +1824,16 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, pickin
               })
             : parked
               ? null
-              : jsx('span', { style: { flex: 'none', fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: shortAge(age, now) })
+              : inbox
+                ? jsx('span', {
+                    title: formatWhen(inbox.deliveredAt, now),
+                    style: { flex: 'none', fontSize: 12, color: inbox.unread ? 'var(--ui-text-secondary)' : 'var(--ui-text-tertiary)' },
+                    children: deliveredLabel(inbox.deliveredAt, now)
+                  })
+                : jsx('span', { style: { flex: 'none', fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: shortAge(age, now) })
         ]
       }),
-      // Line 2: when (scheduled or due), the folder, and the agent's picture on the right.
+      // Line 2: when (scheduled or due), the folder (an Inbox item: its preview), and the agent's picture on the right.
       jsxs('div', {
         style: { ...sub, gap: 8, marginTop: 4, fontSize: 12, color: 'var(--ui-text-tertiary)' },
         children: [
@@ -1701,7 +1843,14 @@ function Row({ row, now, doneSince, focused, selected, dim, canSettleRow, pickin
                 children: [jsx(Codicon, { name: row.due ? 'bell' : 'clock', size: 12 }), row.due ? `Due ${dateText}` : dateText]
               })
             : null,
-          row.folder
+          inbox
+            ? jsx('span', {
+                'data-session-inbox-preview': true,
+                title: row.preview,
+                style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--ui-text-secondary)' },
+                children: row.preview || 'No text in this result'
+              })
+            : row.folder
             ? jsxs('span', {
                 title: folderDisplay(row.folder),
                 style: { ...sub, flex: '0 1 auto', whiteSpace: 'nowrap' },
@@ -1828,7 +1977,7 @@ function DockHeader({ label, count, open, onToggle, hint, action, first }) {
 }
 
 // Search results: each place gets its own icon, so a hit says where it lives.
-const SECTION_ICON = { ready: 'inbox', working: 'sync', scheduled: 'clock', earlier: 'history', settled: 'archive' }
+const SECTION_ICON = { ready: 'inbox', inbox: 'mail', working: 'sync', scheduled: 'clock', earlier: 'history', settled: 'archive' }
 
 /** A search result group's header: where these sessions are, and how many. Not foldable. */
 function SectionHeader({ id, label, count }) {
@@ -2674,7 +2823,7 @@ function InboxPane({ page = false }) {
     ? []
     : searching
       ? sections.flatMap(s => s.shown)
-      : [...shelf('ready'), ...(openShelf ? shownIn(openShelf) : [])]
+      : [...shelf('ready'), ...shelf('inbox'), ...(openShelf ? shownIn(openShelf) : [])]
   const pickedSet = new Set(picked)
   const pickedRows = shownRows.filter(r => pickedSet.has(r.key))
   const plan = bulkPlan(pickedRows)
@@ -2735,6 +2884,8 @@ function InboxPane({ page = false }) {
     }
     setSelectedKey(row.key)
     saveRead(markRowsRead($read.get(), [row], Date.now()))
+    // A scheduled job's result: opening it reads it, in core's Inbox too.
+    if (row.inbox?.unread) void markInboxRead(row)
     try {
       const route = await routeFor(row)
       await host.openSession(row.id, { profile: route?.targetProfile || row.profile, route: route || undefined })
@@ -3118,6 +3269,52 @@ function InboxPane({ page = false }) {
 
   const outsideNote = outsideFilter > 0 ? `${outsideFilter} more outside the filter` : ''
 
+  // ---- Inbox: results of scheduled jobs, under Ready for you ----------------
+  const inboxRows = shelf('inbox')
+  const inboxNew = inboxRows.filter(r => r.inbox?.unread).length
+  const inboxReadTargets = inboxRows.filter(r => !r.inbox?.unread && canSettle(r, { bulk: true, focusedKey }))
+  const inboxBlock = inboxRows.length
+    ? [
+        jsxs(
+          'div',
+          {
+            'data-session-inbox-shelf': 'inbox',
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              minHeight: 40,
+              marginTop: 6,
+              padding: '0 12px 0 8px',
+              fontSize: 13,
+              color: 'var(--ui-text-secondary)',
+              borderTop: '1px solid var(--ui-stroke-tertiary)'
+            },
+            children: [
+              jsx('span', { style: { width: 24, flex: 'none', display: 'grid', placeItems: 'center' }, children: jsx(Codicon, { name: 'mail', size: 14 }) }),
+              jsx('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: 'Inbox' }),
+              jsx('span', { style: { color: 'var(--ui-text-tertiary)' }, children: inboxRows.length }),
+              inboxNew > 0 ? jsx('span', { style: { flex: 'none', fontSize: 12, color: TONE.working }, children: `${inboxNew} new` }) : null,
+              !picking && inboxReadTargets.length > 0
+                ? jsx('span', {
+                    style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' },
+                    children: jsx(Pill, {
+                      size: 'md',
+                      icon: 'archive',
+                      label: `Archive ${inboxReadTargets.length} read`,
+                      text: `${inboxReadTargets.length} read`,
+                      onClick: () => askSettleAll('Inbox', inboxReadTargets)
+                    })
+                  })
+                : null
+            ]
+          },
+          'inbox-head'
+        ),
+        ...inboxRows.map(row => renderRow(row, false))
+      ]
+    : []
+
   // ---- top block: Ready for you --------------------------------------------
   const ready = shelf('ready')
   const doneTargets = ready.filter(r => isDoneRow(r, doneSince) && !r.due && canSettle(r, { bulk: true, focusedKey }))
@@ -3200,7 +3397,8 @@ function InboxPane({ page = false }) {
         },
         'ready-head'
       ),
-      ...(ready.length ? ready.map(row => renderRow(row, false)) : [jsx('div', { children: note('Nothing waiting for you.') }, 'empty')])
+      ...(ready.length ? ready.map(row => renderRow(row, false)) : [jsx('div', { children: note('Nothing waiting for you.') }, 'empty')]),
+      ...inboxBlock
     ]
   }
 
@@ -3252,7 +3450,11 @@ function InboxPane({ page = false }) {
       setConfirm(null)
       await settle(list)
     },
-    title: confirm ? `Archive ${confirm.rows.length} ${confirm.label === 'Done' ? 'done' : 'earlier'} sessions?` : '',
+    title: confirm
+      ? confirm.label === 'Inbox'
+        ? `Archive ${confirm.rows.length} read results?`
+        : `Archive ${confirm.rows.length} ${confirm.label === 'Done' ? 'done' : 'earlier'} sessions?`
+      : '',
     description:
       'They move to Archived here. Hermes keeps them as they are; Unarchive brings them back. Nothing is deleted.',
     confirmLabel: 'Archive',
