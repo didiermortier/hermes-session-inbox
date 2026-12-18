@@ -95,7 +95,7 @@ A scheduled job that delivers to `inbox` files its run into that agent's core In
 
 ## Search
 
-- Type in **Search sessions** and the list becomes one list of every match, from every group: Ready for you, Working, Scheduled, Earlier and Archived. Each group with a match gets a header with its icon and how many matched, so you see where each session is. Groups with no match are left out.
+- Type in **Search sessions** and the list becomes one list of every match, from every group: Ready for you, Inbox, Working, Scheduled, Earlier and Archived. Each group with a match gets a header with its icon and how many matched, so you see where each session is. Groups with no match are left out.
 - A line on top says how many were found. If the agent or folder filter hides some matches, it says how many ("3 more outside the filter").
 - Rows work as usual: open, Archive, Later, Pin, Unarchive, and **Select** (the checklist button on that line) picks among the matches. Earlier and Archived show 25 at a time.
 - Search matches the title, the preview, the agent and the folder path. Archived sessions match on title, agent and folder.
@@ -115,7 +115,7 @@ A scheduled job that delivers to `inbox` files its run into that agent's core In
 
 ## Select several at once
 
-- **Select** (the checklist button at the start of the **Ready for you** header, right above the rows) turns the search line into a select bar. Click it again to leave. Each row shows a round check; a click picks it (it does not open the session). **Shift-click** picks everything from the last pick to that row. **All** picks every row on screen (Ready for you plus the open bottom group, or every match shown while you search), **None** clears, **Done** or **Esc** leaves.
+- **Select** (the checklist button at the start of the **Ready for you** header, right above the rows) turns the search line into a select bar. Click it again to leave. Each row shows a round check; a click picks it (it does not open the session). **Shift-click** picks everything from the last pick to that row. **All** picks every row on screen (Ready for you, Inbox and the open bottom group, or every match shown while you search), **None** clears, **Done** or **Esc** leaves.
 - **Shift-click, Cmd-click or Ctrl-click** a row also starts select mode, from anywhere. Shift-click right after clicking a row picks the range from that row. Right-click a row for **Select...** too.
 - The select bar's buttons sit at the top: **Archive**, **Later**, **Pin** (or **Unpin** when every picked row is pinned). Each one skips the rows it cannot take (Archive and Later skip sessions that are working or waiting for you) and greys out when none are left. With only archived rows picked, the bar shows **Unarchive**.
 - Each bulk action shows a short message with **Undo**, and leaves select mode.
@@ -155,7 +155,7 @@ How it gets there: the Inbox marks the session at once, then calls Hermes' own `
 
 - Click a row to open it. The clicked row also shows labelled, finger-sized buttons under it, on one line across the row: **Archive**, **Later**, **Pin** / **Unpin**. A scheduled row adds **Back to me now** on its own line above them, a due row **Clear reminder**; archived rows show **Unarchive**. Only one row shows them at a time, and nothing needs hover, so it works on a touch screen. Right-click gives the same actions.
 - A single click on Archive works on any session that is not running or waiting for you, even a pinned one or the one that is open. **Archive all** is stricter: it also skips pinned and the open session.
-- **Archive N done** in the Ready for you header (the button reads "N done" with the archive icon, to fit next to Select) and **Archive all** in the Earlier header archive that whole group (respects the agent and folder chips and search). It asks first and says how many.
+- **Archive N done** in the Ready for you header (the button reads "N done" with the archive icon, to fit next to Select) and **Archive all** in the Earlier header archive that whole group (respects the agent and folder filter and search). It asks first and says how many.
 - Archived rows have an **Unarchive** button. Click an archived row to open it.
 - Archive is not offered for sessions that are working or waiting for you.
 - **Archived is archived everywhere.** Hermes does not un-archive a session when you work in it, so it stays under Archived until you Unarchive it, here, in Chats or on the phone. Un-archive it in Chats or on the phone and the Inbox lists it again.
@@ -186,7 +186,7 @@ Status is only shown when Hermes can actually tell. Nothing is guessed.
 - **Subagents and background jobs** come from `subagent.roster`, the same read Desktop uses for its "Subagents / Background" status. It covers work in this desktop's gateway. Subagents started by T3 Code or a CLI run are not in it, so such a session can show Done while its children still run. A long-running background process (a dev server) keeps its session under Working until it stops. Older Hermes versions without the call behave as before.
 - Sessions run by **other processes** (T3 Code / ACP, CLI, messaging gateways) are not in that live list. For those, "Working" uses the agent's own heartbeat: while a turn runs, the session keeps an activity text and re-stamps it at least once a minute; when the turn ends the text is cleared. So "Working" = not ended, activity text present, stamp younger than 3 minutes. (The backend's `is_active` flag is not used: it only means "active in the last 5 minutes", so a turn that finished a minute ago still looked like it was running.) A turn that is silent for over 3 minutes, or a process that died mid-turn, reads as idle. A pending question in such a session cannot be seen, so it never shows as "Needs you".
 - **Done (unread):** when Hermes tracks read-state for a session, its own unread flag is used. For sessions Hermes never tracked, the plugin keeps its own read marks in plugin storage: activity after you installed the plugin, opened the row, or left the session counts as new.
-- **Archive is the Inbox's own** (see Archiving): the plugin remembers what you archived here (title, agent, id; the last 500) in its own storage. Hermes does not change, so an archived session stays in your Chats list. Sessions you archive in Hermes directly do not appear under Archived.
+- **Archived lists only what you archived here** (see Archiving): the plugin remembers those sessions (title, agent, id; the last 500) in its own storage, because the plugin SDK cannot list archived sessions yet. They are archived in Hermes too, so they leave your Chats list. Sessions you archive in Hermes directly leave the Inbox but do not appear under Archived. If Hermes refuses an archive, the session stays archived here only and a message says so.
 - **Done** starts from when you first ran this version: sessions that finished before that are under Earlier.
 - **Pin/unpin** goes through Hermes' own pins; for a profile whose sessions the app has not loaded yet the pin may land a moment later.
 - No unsent-draft marker: the SDK does not expose drafts across profiles.
